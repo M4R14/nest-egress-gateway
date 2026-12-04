@@ -1,0 +1,17 @@
+# Local demo: the gateway in front of a fake provider.
+#   docker compose up --build
+#   curl -s localhost:4100/mock/v1/hello     # the echo shows the x-api-key the gateway added
+services:
+  gateway:
+    build: .
+    ports: ["4100:4100"]
+    environment:
+      MOCK_API_KEY: demo-key-not-secret
+    volumes:
+      - ./config/providers.example.yaml:/app/config/providers.yaml:ro
+    depends_on:
+      mock-provider:
+        condition: service_healthy
+
+  mock-provider:
+    build: ./mock-provider

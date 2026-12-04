@@ -1,0 +1,15 @@
+# Provider registry. Copy to config/providers.yaml and edit.
+# The upstream is fixed here: requests can never choose where they go.
+providers:
+  mock:
+    upstream: http://mock-provider:4010
+    auth:
+      type: header
+      name: x-api-key
+      key: { env: MOCK_API_KEY }
+
+  # Example: an API that wants "Authorization: Bearer <key>" and streams.
+  # openai:
+  #   upstream: https://api.openai.com
+  #   auth: { type: header, name: Authorization, prefix: "Bearer ", key: { env: OPENAI_API_KEY } }
+  #   timeoutMs: 120000   # idle timeout on the upstream socket
