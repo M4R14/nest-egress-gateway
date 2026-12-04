@@ -26,7 +26,12 @@ describe('parseRegistry', () => {
   it.each([
     ['broken YAML', 'providers: [', /invalid YAML/],
     ['no providers', 'providers: {}', /at least one provider/],
-    ['unknown field', valid.replace('timeoutMs: 120000', 'timeout: 1'), /unrecognized key/i],
+    [
+      'providers as a list',
+      'providers:\n  - upstream: https://a.example.com',
+      /providers: .*object/,
+    ],
+    ['unknown field', valid.replace('timeoutMs: 120000', 'timeout: 1'), /should not exist/],
     ['upper-case name', valid.replace('sms:', 'SMS:'), /lowercase/],
     ['reserved name', valid.replace('sms:', 'healthz:'), /reserved/],
     ['ftp upstream', valid.replace('https://api.sms', 'ftp://api.sms'), /http or https/],
