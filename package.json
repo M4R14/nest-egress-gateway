@@ -1,6 +1,6 @@
 {
   "name": "nest-egress-gateway",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "An egress credential gateway in NestJS: backend services call third-party APIs through it and never hold the provider keys",
   "author": "Vachirawit Laolod",
   "repository": {

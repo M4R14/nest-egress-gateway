@@ -4,14 +4,18 @@
 
 Please do not open a public issue for a security problem.
 
-- Once the repository is public, use GitHub private vulnerability reporting: the "Report a vulnerability" button under the repository's Security tab.
-- Until then, contact the maintainer directly.
+Use GitHub private vulnerability reporting: the "Report a vulnerability" button under the repository's Security tab (https://github.com/M4R14/nest-egress-gateway/security).
 
 Include what you found, how to reproduce it, and what an attacker could do with it. You will get an answer before any fix is published.
 
 ## Supported versions
 
-No version has been released yet. Until v0.1 is out, only the latest commit on `main` gets fixes.
+| Version | Supported |
+|---|---|
+| 0.1.x | yes |
+| older | no |
+
+Fixes land on `main` and in the next 0.1.x release.
 
 ## Threat model
 

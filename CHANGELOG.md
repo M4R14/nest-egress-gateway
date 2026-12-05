@@ -4,7 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-First release (v0.1) is not out yet.
+## [0.1.0] - 2026-12-05
+
+First release.
 
 ### Added
 
@@ -30,3 +32,6 @@ First release (v0.1) is not out yet.
 - README repositioned as a tool-call gateway for AI agents and backend services: "Where it fits" diagram, a "Why not X?" line on agent gateways, a security test matrix that maps each protection to its test file, and a roadmap (v0.2 "safe for agents", v0.3 "convenient for agents").
 - Example: a Vercel AI SDK tool that calls GitHub through the gateway (`docs/examples/vercel-ai-sdk.md`).
 - Graceful shutdown: on SIGTERM or SIGINT `/healthz` answers 503 `draining` at once, new proxied requests get 503 `shutting_down` with `connection: close` after an optional `EGRESS_SHUTDOWN_DELAY_MS` (default 0), and running requests, streams included, finish for up to `EGRESS_SHUTDOWN_GRACE_MS` (default 25000) before they are cut and logged as aborted. Upstream agents and circuit breakers are now closed only after that, in `onApplicationShutdown`. Before, they were destroyed first, so a rolling restart cut every request in flight.
+
+[Unreleased]: https://github.com/M4R14/nest-egress-gateway/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/M4R14/nest-egress-gateway/releases/tag/v0.1.0

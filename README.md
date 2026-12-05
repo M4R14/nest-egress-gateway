@@ -4,7 +4,7 @@
 
 A tool-call gateway for AI agents and backend services, in NestJS. Agents and services call third-party APIs (Stripe, GitHub, Slack, SMS, internal services) through it and never hold the provider keys. The gateway gives each caller its own identity, limits it to the paths and HTTP methods you list, rate limits it, blocks SSRF and writes an audit log. Rotating a key touches one place instead of every caller.
 
-Status: work in progress toward v0.1 (core proxy, caller auth, security hardening, audit logging, graceful shutdown and token rotation done; release still to come). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
+Status: v0.1.0 released (2026-12-05). Pre-1.0: the config format may still change between minor versions; see [CHANGELOG.md](CHANGELOG.md). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
 
 ```
 Agent or service --(gateway token)--> egress gateway --(provider key)--> https://api.provider.com
