@@ -39,6 +39,8 @@ export function sendEgressError(
   res.writeHead(status, {
     ...extraHeaders,
     'content-type': 'application/json; charset=utf-8',
+    // Stop browsers sniffing the JSON body as HTML.
+    'x-content-type-options': 'nosniff',
     'content-length': Buffer.byteLength(body),
     [EGRESS_ERROR_HEADER]: code,
   });

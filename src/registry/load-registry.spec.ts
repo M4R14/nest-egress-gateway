@@ -4,6 +4,8 @@ import { loadRegistry, parseRegistry, RegistryError } from './load-registry';
 import { DEFAULT_CALLER_TOKEN_HEADERS, DEFAULT_RATE_LIMIT } from './provider-config';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+// Escape every regex metacharacter, not just dots, so a reason like "[::1]" stays literal.
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const BILLING_HASH = sha256('egt_billing');
 const REPORTS_HASH = sha256('egt_reports');
 
@@ -526,7 +528,7 @@ describe('parseRegistry', () => {
     ])('refuses %s unless opted in', (upstream, reason) => {
       rejects(
         withUpstream(upstream),
-        new RegExp(`providers\\.sms\\.upstream: ${reason.replace(/\./g, '\\.')}`),
+        new RegExp(`providers\\.sms\\.upstream: ${escapeRegExp(reason)}`),
         /set allowPrivateNetwork: true to allow it/,
       );
       expect(() => parseRegistry(withUpstream(upstream, true))).not.toThrow();

@@ -143,8 +143,20 @@ providers:
     const res = await http().get('/nope/v1').expect(404);
     expect(res.headers['x-egress-error']).toBe('unknown_provider');
     expect(res.body).toEqual({
-      error: { code: 'unknown_provider', message: 'unknown provider "nope"' },
+      error: { code: 'unknown_provider', message: 'unknown provider' },
     });
+  });
+
+  it('marks gateway errors as non-sniffable JSON', async () => {
+    const res = await http().get('/nope/v1').expect(404);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+  });
+
+  it('does not reflect a script tag from the path into the 404 body', async () => {
+    const res = await http().get('/<script>alert(1)</script>/x').expect(404);
+    expect(res.headers['x-egress-error']).toBe('unknown_provider');
+    expect(res.text).not.toContain('<script>');
   });
 
   it('returns 404 at the root for an authenticated caller', async () => {

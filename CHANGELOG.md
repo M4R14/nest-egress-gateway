@@ -8,6 +8,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 First release.
 
+### Security
+
+- Gateway error messages no longer echo caller input (the unknown provider name), and gateway errors carry `x-content-type-options: nosniff` (found by CodeQL before the release).
+
 ### Added
 
 - Configurable caller token headers: optional `gateway.callerTokenHeaders` in the registry (1 to 5 unique lower-case header names, default `[authorization, x-egress-token]`, so nothing changes without it). It lets SDKs that send their key in `x-api-key`, such as Anthropic's, use a gateway token as their key. `authorization` is still read as `Bearer <token>`, any other listed header carries the raw token; different tokens in two listed headers, or an unknown one, give 401, and empty values count as absent. Every listed header is removed before forwarding, then the provider's own auth header is set. Names that break framing or routing (`host`, `connection`, `content-length`, `transfer-encoding`, ...), `cookie`, `proxy-authorization` and `x-request-id` are refused at startup.

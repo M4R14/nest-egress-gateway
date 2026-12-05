@@ -255,7 +255,7 @@ describe('ProxyService pipeline', () => {
 
     expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit', 'registry']);
     expect(t.sent[0].status).toBe(404);
-    expect(t.sent[0].body.error.message).toBe('unknown provider "nope"');
+    expect(t.sent[0].body.error.message).toBe('unknown provider');
     expect(t.record.provider).toBeNull();
   });
 

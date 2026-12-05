@@ -95,7 +95,8 @@ export class ProxyService {
     // 5. Provider lookup.
     const provider = this.registry.findProvider(split.provider);
     if (!provider) {
-      fail(404, 'unknown_provider', `unknown provider "${split.provider}"`);
+      // The name is caller input; echoing it would reflect it into the response.
+      fail(404, 'unknown_provider', 'unknown provider');
       return;
     }
     record.provider = provider.name;
