@@ -79,7 +79,7 @@
     "@types/node": "^24.19.4",
     "@types/opossum": "^8.1.9",
     "@types/supertest": "^7.2.1",
-    "eslint": "^9.39.5",
+    "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-prettier": "^5.5.7",
     "fast-check": "^4.11.0",
