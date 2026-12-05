@@ -5,11 +5,21 @@ updates:
     schedule:
       interval: weekly
     groups:
-      # One pull request for the low-risk dev updates; majors and runtime
+      # NestJS packages must move together: one alone breaks peer dependencies.
+      nestjs:
+        patterns: ["@nestjs/*"]
+      # One pull request for the low-risk dev updates; other majors and runtime
       # dependencies each get their own so they are reviewed one by one.
       dev-dependencies:
         dependency-type: development
         update-types: [minor, patch]
+    ignore:
+      # Framework and compiler majors are planned migrations, not weekly bumps
+      # (NestJS 12 and TypeScript 7 broke the build on 2026-12-05).
+      - dependency-name: "@nestjs/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
