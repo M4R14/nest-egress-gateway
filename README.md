@@ -177,6 +177,22 @@ The line never holds tokens, keys, header values, query strings or bodies.
 
 A caller may send `x-request-id`. If it is 1 to 128 characters of `A-Z a-z 0-9 . _ -`, the gateway keeps it; otherwise (or when it is missing) the gateway makes a new UUID. The id goes to the provider as `x-request-id`, replacing whatever the caller sent, comes back on the response (gateway errors included, and in place of any `x-request-id` the provider returns), and is the `requestId` in the audit line.
 
+## Code layout
+
+One Nest module per responsibility, each with its own service under `src/`:
+
+| Folder | Service | What it does |
+|---|---|---|
+| `registry/` | `registry.service.ts` | Loads and validates the YAML at startup; `findProvider(name)` and the callers |
+| `auth/` | `caller-auth.service.ts` | `authenticate(headers)` through the `CallerAuth` seam (static tokens today, JWT later) |
+| `keys/` | `key.service.ts` | `getKey(provider)` through the `KeyProvider` seam (env today); checks all keys at startup |
+| `policy/` | `access-policy.service.ts` | Caller and path allowlists: ok, `caller_not_allowed` or `path_not_allowed` |
+| `upstream/` | `upstream.service.ts` | Per-provider agent (SSRF guard), circuit breaker and reverse proxy; closes them on shutdown |
+| `audit/` | `audit.service.ts` | Request id and the one JSON audit line per request |
+| `proxy/` | `proxy.service.ts` | The pipeline, in order; `egress-proxy.middleware.ts` is a thin adapter to it |
+
+`AppModule.forRoot({ configPath, keyProvider?, auditLogger? })` only wires these together. `RegistryModule`, `KeysModule` and `AuditModule` are global because they carry those options.
+
 ## Development
 
 ```bash

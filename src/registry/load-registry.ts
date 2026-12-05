@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidatorOptions } from 'class-validator';
 import { load } from 'js-yaml';
-import { blockedAddressReason } from '../proxy/ip-policy';
+import { blockedAddressReason } from '../upstream/ip-policy';
 import { pathPatternProblem } from './path-pattern';
 import type { CallerConfig, ProviderConfig, Registry } from './provider-config';
 import {
