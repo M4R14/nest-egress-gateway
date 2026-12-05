@@ -11,7 +11,7 @@ import { StaticTokenCallerAuth } from './static-token-caller-auth';
       provide: CALLER_AUTH,
       inject: [RegistryService],
       useFactory: (registry: RegistryService): CallerAuth =>
-        new StaticTokenCallerAuth(registry.callers),
+        new StaticTokenCallerAuth(registry.callers, registry.callerTokenHeaders),
     },
     CallerAuthService,
   ],

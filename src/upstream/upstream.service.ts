@@ -21,8 +21,14 @@ import { createUpstreamAgent, isUpstreamBlocked } from './upstream-agent';
 /**
  * Incoming headers that are never forwarded: they carry the caller's
  * credentials for the gateway (or for something else), not for the provider.
+ * The headers the registry names as token carriers are added to these.
  */
-const STRIPPED_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'x-egress-token'];
+const ALWAYS_STRIPPED_HEADERS = [
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-egress-token',
+];
 
 /** Everything forward() needs to know about one request. */
 export interface ForwardRequest {
@@ -65,8 +71,13 @@ export class UpstreamService implements OnApplicationShutdown {
   private readonly upstreams = new Map<string, Upstream>();
   /** Keyed by request so the key never sits on the request object itself. */
   private readonly inFlight = new WeakMap<IncomingMessage, InFlight>();
+  /** Fixed at startup, so a header the caller can send a token in is always removed. */
+  private readonly strippedHeaders: readonly string[];
 
   constructor(registry: RegistryService) {
+    this.strippedHeaders = [
+      ...new Set([...ALWAYS_STRIPPED_HEADERS, ...registry.callerTokenHeaders]),
+    ];
     for (const provider of registry.providers) {
       const breaker = createCircuitBreaker(provider.circuitBreaker);
       const name = provider.name;
@@ -161,7 +172,7 @@ export class UpstreamService implements OnApplicationShutdown {
           proxyReq.setHeader(REQUEST_ID_HEADER, state.requestId);
           // Remove first, then set: when the provider's own auth header is
           // Authorization, only the provider key may reach it.
-          for (const name of STRIPPED_HEADERS) proxyReq.removeHeader(name);
+          for (const name of this.strippedHeaders) proxyReq.removeHeader(name);
           proxyReq.setHeader(auth.name, auth.prefix + key);
           proxyReq.setTimeout(provider.timeoutMs, () => {
             state.timedOut = true;

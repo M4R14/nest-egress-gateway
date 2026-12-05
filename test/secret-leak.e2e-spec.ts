@@ -56,6 +56,8 @@ describe('no secrets in output (e2e)', () => {
   const logs = new CapturingLogger();
   const written: string[] = [];
   const errorResponses: string[] = [];
+  /** Full text of provider echoes, where the provider's own key may legitimately appear. */
+  const providerEchoes: string[] = [];
   const realStdout = process.stdout.write.bind(process.stdout);
   const realStderr = process.stderr.write.bind(process.stderr);
 
@@ -76,7 +78,9 @@ describe('no secrets in output (e2e)', () => {
 
   beforeAll(async () => {
     mock = await startMock();
-    const yaml = `${CALLERS}
+    const yaml = `gateway:
+  callerTokenHeaders: [authorization, x-egress-token, x-api-key]
+${CALLERS}
 providers:
   sms:
     upstream: ${mock.base}
@@ -163,8 +167,29 @@ providers:
       .send('{"prompt":"hi"}')
       .expect(200);
 
+    // The token in a custom header, to a provider that does not overwrite x-api-key itself.
+    const viaApiKey = await request(app.getHttpServer())
+      .post('/llm/v1/chat')
+      .set('x-api-key', BILLING_TOKEN)
+      .send('{"text":"hi"}')
+      .expect(200);
+    providerEchoes.push(viaApiKey.text);
+
     await expectGatewayError(
       request(app.getHttpServer()).get('/sms/v1').set('authorization', `Bearer ${WRONG_TOKEN}`),
+      401,
+      'unauthenticated',
+    );
+    await expectGatewayError(
+      request(app.getHttpServer()).get('/sms/v1').set('x-api-key', WRONG_TOKEN),
+      401,
+      'unauthenticated',
+    );
+    await expectGatewayError(
+      request(app.getHttpServer())
+        .get('/sms/v1')
+        .set('x-api-key', BILLING_TOKEN)
+        .set('x-egress-token', WRONG_TOKEN),
       401,
       'unauthenticated',
     );
@@ -183,12 +208,12 @@ providers:
     await expectGatewayError(asBilling().get('/llm/slow?ms=1000'), 504, 'upstream_timeout');
     await expectGatewayError(asBilling().get('/vault/v1'), 503, 'key_unavailable');
 
-    // 13 requests, 13 audit lines; wait for the last ones to land.
+    // 16 requests, 16 audit lines; wait for the last ones to land.
     await waitFor(() =>
       written
         .join('')
         .split('\n')
-        .filter((l) => l.includes('"requestId"')).length >= 13
+        .filter((l) => l.includes('"requestId"')).length >= 16
         ? true
         : undefined,
     );
@@ -202,7 +227,8 @@ providers:
     expect(output).toContain('provider "down" circuit opened');
     expect(output).toContain('provider "llm" timed out');
     expect(output).toContain('key for provider "vault" unavailable');
-    expect(errorResponses.length).toBe(22);
+    expect(errorResponses.length).toBe(26);
+    expect(providerEchoes.length).toBe(1);
   });
 
   it.each(SECRETS.map((secret) => [secret]))(
@@ -216,4 +242,11 @@ providers:
   it.each(SECRETS.map((secret) => [secret]))('never returns %s in a gateway error', (secret) => {
     for (const text of errorResponses) expect(text).not.toContain(secret);
   });
+
+  it.each([BILLING_TOKEN, REPORTS_TOKEN, WRONG_TOKEN, sha256(BILLING_TOKEN)].map((t) => [t]))(
+    'never forwards %s to the provider, even from a custom token header',
+    (token) => {
+      for (const text of providerEchoes) expect(text).not.toContain(token);
+    },
+  );
 });

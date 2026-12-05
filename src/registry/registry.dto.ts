@@ -22,6 +22,7 @@ import {
   registerDecorator,
   type ValidationOptions,
 } from 'class-validator';
+import { REQUEST_ID_HEADER } from '../audit/request-id';
 import { DEFAULT_CIRCUIT_BREAKER, HTTP_METHODS } from './provider-config';
 
 /** Names that would collide with the gateway's own routes. */
@@ -31,6 +32,9 @@ export const RESERVED_PROVIDER_NAMES: ReadonlySet<string> = new Set(['healthz'])
 export const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export const TOKEN_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Few on purpose: every listed header is checked, and each one is a place to forget to strip. */
+export const MAX_CALLER_TOKEN_HEADERS = 5;
 
 /** Several hashes exist only so an old and a new token can overlap during rotation. */
 export const MAX_TOKEN_HASHES = 5;
@@ -51,6 +55,29 @@ const FORBIDDEN_AUTH_HEADERS: ReadonlySet<string> = new Set([
   'keep-alive',
   'proxy-connection',
 ]);
+
+/**
+ * Headers that cannot carry a caller token: the cookie and proxy credential
+ * headers are never forwarded for their own reasons, and the request id is
+ * kept, forwarded and written to the audit log, so a token there would leak.
+ */
+const FORBIDDEN_TOKEN_HEADERS: ReadonlySet<string> = new Set([
+  ...FORBIDDEN_AUTH_HEADERS,
+  'cookie',
+  'proxy-authorization',
+  REQUEST_ID_HEADER,
+]);
+
+/** RFC 9110 token characters. */
+const HEADER_NAME_PATTERN = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+
+/** What is wrong with one `callerTokenHeaders` entry, or undefined when it is fine. */
+function tokenHeaderProblem(name: string): string | undefined {
+  if (!HEADER_NAME_PATTERN.test(name)) return 'not a valid HTTP header name';
+  if (name !== name.toLowerCase()) return 'must be lower case';
+  if (FORBIDDEN_TOKEN_HEADERS.has(name)) return 'cannot carry a caller token';
+  return undefined;
+}
 
 /** Parses a URL, or returns undefined so each rule can stay independent. */
 function tryParseUrl(value: unknown): URL | undefined {
@@ -120,7 +147,7 @@ export class HeaderAuthDto {
 
   /** RFC 9110 token characters. */
   @IsString()
-  @Matches(/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/, { message: 'not a valid HTTP header name' })
+  @Matches(HEADER_NAME_PATTERN, { message: 'not a valid HTTP header name' })
   @IsAllowedAuthHeader()
   name!: string;
 
@@ -182,6 +209,26 @@ function IsMethodList(options?: ValidationOptions): PropertyDecorator {
           const shown = bad.map((m) => JSON.stringify(m)).join(', ');
           return `invalid method ${shown}; use uppercase names from ${HTTP_METHODS.join(', ')}`;
         },
+      },
+    });
+}
+
+/** Names every bad `callerTokenHeaders` entry with its reason. Non-strings are reported by IsString. */
+function IsCallerTokenHeaderList(options?: ValidationOptions): PropertyDecorator {
+  const bad = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : []).flatMap((item: unknown) => {
+      const problem = typeof item === 'string' ? tokenHeaderProblem(item) : undefined;
+      return problem === undefined ? [] : [`${JSON.stringify(item)} ${problem}`];
+    });
+  return (target, propertyKey) =>
+    registerDecorator({
+      name: 'isCallerTokenHeaderList',
+      target: target.constructor,
+      propertyName: propertyKey as string,
+      options,
+      validator: {
+        validate: (value) => bad(value).length === 0,
+        defaultMessage: (args) => bad(args?.value).join('; '),
       },
     });
 }
@@ -272,6 +319,24 @@ export class DefaultsDto {
   rateLimit?: RateLimitDto;
 }
 
+/** Gateway-wide settings. Every field is optional; the loader fills in the defaults. */
+export class GatewayDto {
+  /**
+   * Headers a caller may send its token in. "authorization" is read as
+   * `Bearer <token>`, any other header as the raw token.
+   */
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray({ message: 'must be a list of lower-case header names' })
+  @ArrayNotEmpty({ message: 'at least one header is required' })
+  @ArrayMaxSize(MAX_CALLER_TOKEN_HEADERS, {
+    message: `at most ${MAX_CALLER_TOKEN_HEADERS} headers`,
+  })
+  @ArrayUnique({ message: 'must not contain duplicates' })
+  @IsString({ each: true })
+  @IsCallerTokenHeaderList()
+  callerTokenHeaders?: string[];
+}
+
 export class CallerConfigDto {
   /**
    * One hash string, or a list of up to 5 while a token is being rotated.
@@ -313,6 +378,13 @@ export class RegistryFileDto {
   @ValidateNested()
   @Type(() => DefaultsDto)
   defaults?: DefaultsDto;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsDefined()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => GatewayDto)
+  gateway?: GatewayDto;
 
   @IsObject()
   @IsNotEmptyObject({}, { message: 'at least one caller is required' })

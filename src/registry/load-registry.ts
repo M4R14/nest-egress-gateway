@@ -8,6 +8,7 @@ import { pathPatternProblem } from './path-pattern';
 import {
   type AllowedPath,
   type CallerConfig,
+  DEFAULT_CALLER_TOKEN_HEADERS,
   DEFAULT_RATE_LIMIT,
   type HttpMethod,
   type ProviderConfig,
@@ -243,6 +244,7 @@ export function parseRegistry(yamlText: string, source = 'registry'): Registry {
   const problems: string[] = [];
   let registry: Registry = {
     defaults: { rateLimit: { ...DEFAULT_RATE_LIMIT } },
+    gateway: { callerTokenHeaders: [...DEFAULT_CALLER_TOKEN_HEADERS] },
     callers: new Map(),
     providers: new Map(),
   };
@@ -264,6 +266,11 @@ export function parseRegistry(yamlText: string, source = 'registry'): Registry {
     const defaultLimit = fileDto?.defaults?.rateLimit;
     registry = {
       defaults: { rateLimit: defaultLimit ? toRateLimit(defaultLimit) : { ...DEFAULT_RATE_LIMIT } },
+      gateway: {
+        callerTokenHeaders: [
+          ...(fileDto?.gateway?.callerTokenHeaders ?? DEFAULT_CALLER_TOKEN_HEADERS),
+        ],
+      },
       callers: parseCallers(file.callers, problems),
       providers: parseProviders(file.providers, callerNames, problems),
     };

@@ -8,6 +8,8 @@ First release (v0.1) is not out yet.
 
 ### Added
 
+- Configurable caller token headers: optional `gateway.callerTokenHeaders` in the registry (1 to 5 unique lower-case header names, default `[authorization, x-egress-token]`, so nothing changes without it). It lets SDKs that send their key in `x-api-key`, such as Anthropic's, use a gateway token as their key. `authorization` is still read as `Bearer <token>`, any other listed header carries the raw token; different tokens in two listed headers, or an unknown one, give 401, and empty values count as absent. Every listed header is removed before forwarding, then the provider's own auth header is set. Names that break framing or routing (`host`, `connection`, `content-length`, `transfer-encoding`, ...), `cookie`, `proxy-authorization` and `x-request-id` are refused at startup.
+- Example: local agents on developer machines (`docs/examples/local-agents.md`): picture, the four rules (gateway off the machine, TLS, no real keys on laptops, one caller per developer or agent), OpenAI and Anthropic registry entries and tool setup, and what to use for agents that call standard API URLs directly.
 - README: "Why not Vault or a secrets manager?" section, a note on when a transparent proxy fits better, and a v0.2 roadmap reordered by the features users ask for most.
 - Core proxy: a call to `/<provider>/<path>` goes to the provider's fixed upstream with the same method, query and body. Streams (SSE) pass through unchanged.
 - YAML provider registry, validated at startup with every problem listed.

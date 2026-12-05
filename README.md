@@ -21,7 +21,7 @@ agent app (server-side) |
                                                      SMS / internal APIs
 ```
 
-Backend service-to-service calls use it the same way, with no agent involved. For a worked agent example see [docs/examples/vercel-ai-sdk.md](docs/examples/vercel-ai-sdk.md); for an LLM gateway in front of this one, see [docs/examples/llm-gateway.md](docs/examples/llm-gateway.md).
+Backend service-to-service calls use it the same way, with no agent involved. For a worked agent example see [docs/examples/vercel-ai-sdk.md](docs/examples/vercel-ai-sdk.md); for an LLM gateway in front of this one, see [docs/examples/llm-gateway.md](docs/examples/llm-gateway.md); for developers' local agents (Claude Code, Cursor, scripts) that use providers through a gateway hosted elsewhere, see [docs/examples/local-agents.md](docs/examples/local-agents.md).
 
 ## Quick start
 
@@ -36,7 +36,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 
 - Providers are listed in a YAML registry (`config/providers.example.yaml`). Each one has a fixed `upstream`; a request can never choose where it goes.
 - Every caller authenticates with its own gateway token, and each provider lists which callers may use it (`allowedCallers`) and which paths, optionally limited to HTTP methods (`allowedPaths`). Anything not listed is refused: "read GitHub issues" and "create a charge" are different rules.
-- A call to `/<provider>/<path>` goes to `<upstream>/<path>` with the same method, query and body, plus the provider's auth header. The caller's `Authorization`, `Proxy-Authorization`, `Cookie` and `x-egress-token` headers are removed first, so the gateway token never reaches a provider.
+- A call to `/<provider>/<path>` goes to `<upstream>/<path>` with the same method, query and body, plus the provider's auth header. The caller's `Authorization`, `Proxy-Authorization`, `Cookie` and `x-egress-token` headers, and any other header listed in `gateway.callerTokenHeaders`, are removed first, so the gateway token never reaches a provider.
 - Keys come from a `KeyProvider`. v0.1 reads environment variables; other stores can plug in behind the same interface.
 - The gateway refuses to start if the registry is invalid or a key is missing, and names only the env var, never its value.
 - Upstream addresses are checked when each connection is made, so neither the config nor DNS can point the gateway at internal services or cloud metadata ([upstream address guard](#upstream-address-guard-ssrf)).
@@ -98,6 +98,9 @@ Keep using one: the gateway reads its keys from your secrets manager (env inject
 ## Registry
 
 ```yaml
+gateway:                      # optional
+  callerTokenHeaders: [authorization, x-egress-token, x-api-key]   # where a caller may send its token; see Callers and tokens
+
 defaults:                     # optional
   rateLimit: { points: 300, durationSeconds: 60 }   # default for every caller; see Rate limit
 
@@ -127,7 +130,7 @@ providers:
     allowedPaths: ["/**"]     # every path, written out on purpose
 ```
 
-The gateway refuses to start, listing every problem, if `callers` is missing or empty, a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, a caller's hash list is empty or longer than 5, the same hash is listed twice (in one caller or in two), a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, has a pattern outside the grammar below, or lists an unknown, lower-case, empty or repeated method.
+The gateway refuses to start, listing every problem, if `callers` is missing or empty, `gateway.callerTokenHeaders` is empty, longer than 5, has a repeated, upper-case or invalid header name, or names a header that cannot carry a token (see Callers and tokens), a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, a caller's hash list is empty or longer than 5, the same hash is listed twice (in one caller or in two), a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, has a pattern outside the grammar below, or lists an unknown, lower-case, empty or repeated method.
 
 ### Callers and tokens
 
@@ -139,12 +142,27 @@ npm run token:new
 # tokenSha256: 3f9a...   -> paste under callers.<name>.tokenSha256
 ```
 
-The token is `egt_` plus 32 random bytes in base64url; the registry holds only its SHA-256, so the config file is not a secret. A caller sends the token in either header:
+The token is `egt_` plus 32 random bytes in base64url; the registry holds only its SHA-256, so the config file is not a secret. By default a caller sends the token in either of these headers (more can be allowed, see below):
 
 - `Authorization: Bearer <token>`
 - `x-egress-token: <token>`, for clients whose `Authorization` header is already taken, for example an SDK that puts its `apiKey` setting somewhere else
 
 An `Authorization` header that is not `Bearer <token>` is ignored, so it can sit next to `x-egress-token`. If both headers carry a token and they differ, the request is refused.
+
+Some SDKs send their key in another header. The Anthropic SDK, for example, sends `apiKey` as `x-api-key`, so a gateway token used as its key arrives there. List the headers a token may arrive in under `gateway.callerTokenHeaders`:
+
+```yaml
+gateway:
+  callerTokenHeaders: [authorization, x-egress-token, x-api-key]
+```
+
+- Optional. Without it the gateway accepts `authorization` and `x-egress-token`, as before. Setting it replaces that default, so keep both names in the list if clients still use them.
+- 1 to 5 names, lower case, no repeats. `authorization` is read as `Bearer <token>` (scheme in any case); every other listed header carries the raw token.
+- The token is taken from every listed header that has one. If two carry different values, the request is refused (401). An empty value counts as absent.
+- Every listed header is removed before the request goes to the provider, and then the provider's own auth header is set. A provider whose `auth.name` is also `x-api-key` therefore gets its own key, never the caller's token.
+- The gateway refuses to start if a name would break framing or routing (`host`, `connection`, `content-length`, `transfer-encoding`, `te`, `trailer`, `upgrade`, `keep-alive`, `proxy-connection`), is `cookie`, `proxy-authorization` or `x-request-id`, or is not a valid header name.
+
+For tokens on developers' own machines, see [docs/examples/local-agents.md](docs/examples/local-agents.md): run the gateway elsewhere, use TLS, remove the real keys from the laptops, and give each developer or agent its own caller.
 
 `tokenSha256` is one hash string, or a list of 1 to 5 hashes. Every listed token is accepted and counts as the same caller (one name in the audit log, one rate limit budget). The list exists for rotation, so an old and a new token can work side by side: see [Rotating keys and tokens](#rotating-keys-and-tokens). A hash can belong to one caller only.
 
@@ -296,7 +314,7 @@ One Nest module per responsibility, each with its own service under `src/`:
 | Folder | Service | What it does |
 |---|---|---|
 | `registry/` | `registry.service.ts` | Loads and validates the YAML at startup; `findProvider(name)` and the callers |
-| `auth/` | `caller-auth.service.ts` | `authenticate(headers)` through the `CallerAuth` seam (static tokens today, JWT later) |
+| `auth/` | `caller-auth.service.ts` | `authenticate(headers)` through the `CallerAuth` seam (static tokens today, JWT later); the headers a token may arrive in come from `gateway.callerTokenHeaders` |
 | `keys/` | `key.service.ts` | `getKey(provider)` through the `KeyProvider` seam (env today); checks all keys at startup |
 | `rate-limit/` | `rate-limit.service.ts` | Per-caller request budget (`rate-limiter-flexible`, in memory): ok, or how long to wait |
 | `policy/` | `access-policy.service.ts` | Caller, path and method allowlists: ok, `caller_not_allowed`, `path_not_allowed` or `method_not_allowed` |

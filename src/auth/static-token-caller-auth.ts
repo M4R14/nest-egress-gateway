@@ -1,25 +1,32 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
-import type { CallerConfig } from '../registry/provider-config';
+import { type CallerConfig, DEFAULT_CALLER_TOKEN_HEADERS } from '../registry/provider-config';
 import type { Caller, CallerAuth } from './caller-auth';
-
-export const TOKEN_HEADER = 'x-egress-token';
 
 const BEARER = /^Bearer +(\S+)$/i;
 
 /**
- * The gateway token a request presents, from `Authorization: Bearer <token>`
- * or `x-egress-token: <token>`. An Authorization header that is not a
- * Bearer token counts as absent, so a client may send another scheme there
- * and its gateway token in x-egress-token. Two different tokens are refused
- * rather than guessing which one was meant.
+ * The gateway token a request presents, read from the listed headers (names
+ * in lower case). `authorization` is read as `Bearer <token>`; any other
+ * header carries the raw token. An Authorization header that is not a Bearer
+ * token counts as absent, so a client may send another scheme there and its
+ * gateway token elsewhere, and an empty value counts as absent. Two
+ * different tokens are refused rather than guessing which one was meant.
  */
-export function presentedToken(headers: IncomingHttpHeaders): string | undefined {
-  const bearer = headers.authorization?.match(BEARER)?.[1];
-  const header = headers[TOKEN_HEADER];
-  const fromHeader = typeof header === 'string' && header !== '' ? header : undefined;
-  if (bearer !== undefined && fromHeader !== undefined && bearer !== fromHeader) return undefined;
-  return bearer ?? fromHeader;
+export function presentedToken(
+  headers: IncomingHttpHeaders,
+  tokenHeaders: readonly string[] = DEFAULT_CALLER_TOKEN_HEADERS,
+): string | undefined {
+  let token: string | undefined;
+  for (const name of tokenHeaders) {
+    const value = headers[name];
+    if (typeof value !== 'string') continue;
+    const candidate = name === 'authorization' ? value.match(BEARER)?.[1] : value;
+    if (candidate === undefined || candidate === '') continue;
+    if (token !== undefined && token !== candidate) return undefined;
+    token = candidate;
+  }
+  return token;
 }
 
 /**
@@ -31,14 +38,18 @@ export class StaticTokenCallerAuth implements CallerAuth {
   /** One entry per hash, so a caller with two active tokens appears twice. */
   private readonly callers: readonly { caller: Caller; hash: Buffer }[];
 
-  constructor(callers: ReadonlyMap<string, CallerConfig>) {
+  constructor(
+    callers: ReadonlyMap<string, CallerConfig>,
+    /** Where a token may arrive; from the registry's `gateway.callerTokenHeaders`. */
+    private readonly tokenHeaders: readonly string[] = DEFAULT_CALLER_TOKEN_HEADERS,
+  ) {
     this.callers = [...callers.values()].flatMap((c) =>
       c.tokenSha256.map((hash) => ({ caller: { name: c.name }, hash: Buffer.from(hash, 'hex') })),
     );
   }
 
   authenticate(headers: IncomingHttpHeaders): Caller | undefined {
-    const token = presentedToken(headers);
+    const token = presentedToken(headers, this.tokenHeaders);
     if (token === undefined) return undefined;
     const digest = createHash('sha256').update(token, 'utf8').digest();
     // A Map keyed by hash would also be safe, since timing on the hash of a

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadRegistry, parseRegistry, RegistryError } from './load-registry';
-import { DEFAULT_RATE_LIMIT } from './provider-config';
+import { DEFAULT_CALLER_TOKEN_HEADERS, DEFAULT_RATE_LIMIT } from './provider-config';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const BILLING_HASH = sha256('egt_billing');
@@ -631,6 +631,87 @@ describe('parseRegistry', () => {
       ['a null field', '{ volumeThreshold: null }', /volumeThreshold: .*integer/],
     ])('rejects %s', (_label, block, message) => {
       rejects(withBreaker(block), message);
+    });
+  });
+
+  describe('gateway.callerTokenHeaders', () => {
+    const withGateway = (block: string) => `gateway:\n${block}\n${valid}`;
+    const withHeaders = (list: string) => withGateway(`  callerTokenHeaders: ${list}`);
+
+    it('defaults to authorization and x-egress-token when absent', () => {
+      expect(parseRegistry(valid).gateway.callerTokenHeaders).toEqual([
+        'authorization',
+        'x-egress-token',
+      ]);
+      expect(parseRegistry(valid).gateway.callerTokenHeaders).toEqual(DEFAULT_CALLER_TOKEN_HEADERS);
+    });
+
+    it('defaults when the gateway block is empty', () => {
+      expect(parseRegistry(withGateway('  {}')).gateway.callerTokenHeaders).toEqual(
+        DEFAULT_CALLER_TOKEN_HEADERS,
+      );
+    });
+
+    it('reads a list, in the order given', () => {
+      const registry = parseRegistry(withHeaders('[x-api-key, authorization, x-egress-token]'));
+      expect(registry.gateway.callerTokenHeaders).toEqual([
+        'x-api-key',
+        'authorization',
+        'x-egress-token',
+      ]);
+    });
+
+    it('accepts a list of exactly 5', () => {
+      const list = '[authorization, x-egress-token, x-api-key, x-token-a, x-token-b]';
+      expect(parseRegistry(withHeaders(list)).gateway.callerTokenHeaders).toHaveLength(5);
+    });
+
+    it('gives each registry its own list, so the shared defaults stay unchanged', () => {
+      (parseRegistry(valid).gateway.callerTokenHeaders as string[]).push('x-other');
+      expect(DEFAULT_CALLER_TOKEN_HEADERS).toEqual(['authorization', 'x-egress-token']);
+      expect(parseRegistry(valid).gateway.callerTokenHeaders).toEqual(DEFAULT_CALLER_TOKEN_HEADERS);
+    });
+
+    it.each([
+      ['an empty list', '[]', /gateway\.callerTokenHeaders: .*at least one header/],
+      ['null', 'null', /gateway\.callerTokenHeaders: .*list of lower-case header names/],
+      ['a string', 'x-api-key', /gateway\.callerTokenHeaders: .*list of lower-case header names/],
+      [
+        'more than 5 headers',
+        '[a-1, a-2, a-3, a-4, a-5, a-6]',
+        /gateway\.callerTokenHeaders: .*at most 5 headers/,
+      ],
+      ['a duplicate', '[x-api-key, x-api-key]', /callerTokenHeaders: .*duplicates/],
+      ['an upper-case name', '[X-Api-Key]', /"X-Api-Key" must be lower case/],
+      ['a name with a space', '["x api key"]', /"x api key" not a valid HTTP header name/],
+      ['an empty name', '[""]', /"" not a valid HTTP header name/],
+      ['a name with a colon', '["x-api:key"]', /not a valid HTTP header name/],
+      ['a number', '[5]', /each value in callerTokenHeaders must be a string/],
+      ['host', '[host]', /"host" cannot carry a caller token/],
+      ['connection', '[connection]', /"connection" cannot carry a caller token/],
+      ['content-length', '[content-length]', /"content-length" cannot carry a caller token/],
+      ['transfer-encoding', '[transfer-encoding]', /"transfer-encoding" cannot carry/],
+      ['cookie', '[cookie]', /"cookie" cannot carry a caller token/],
+      ['proxy-authorization', '[proxy-authorization]', /"proxy-authorization" cannot carry/],
+      ['x-request-id', '[x-request-id]', /"x-request-id" cannot carry a caller token/],
+    ])('rejects %s', (_label, list, message) => {
+      rejects(withHeaders(list), message);
+    });
+
+    it('names every bad entry in the list', () => {
+      rejects(withHeaders('[x-ok, Host, cookie]'), /"Host" must be lower case; "cookie" cannot/);
+    });
+
+    it('rejects an unknown key under gateway', () => {
+      rejects(
+        withGateway('  callerTokenHeader: [x-api-key]'),
+        /gateway\.callerTokenHeader: .*should not exist/,
+      );
+    });
+
+    it('rejects a gateway block that is not an object', () => {
+      rejects(`gateway: 5\n${valid}`, /gateway: .*object/);
+      rejects(`gateway: null\n${valid}`, /gateway: .*object/);
     });
   });
 

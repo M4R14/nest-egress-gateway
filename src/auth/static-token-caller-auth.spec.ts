@@ -116,3 +116,82 @@ describe('presentedToken', () => {
     expect(presentedToken(headers)).toBe(token);
   });
 });
+
+describe('presentedToken with configured headers', () => {
+  const custom = ['authorization', 'x-egress-token', 'x-api-key'];
+
+  it.each<[IncomingHttpHeaders, string | undefined]>([
+    [{ 'x-api-key': 't1' }, 't1'],
+    [{ 'x-api-key': 't1', authorization: 'Bearer t1' }, 't1'],
+    [{ 'x-api-key': 't1', 'x-egress-token': 't1', authorization: 'Bearer t1' }, 't1'],
+    [{ 'x-api-key': 't1', authorization: 'Bearer t2' }, undefined],
+    [{ 'x-api-key': 't1', 'x-egress-token': 't2' }, undefined],
+    [{ 'x-api-key': 't2', authorization: 'Bearer t1', 'x-egress-token': 't1' }, undefined],
+    // Empty values count as absent, so they never conflict.
+    [{ 'x-api-key': '', authorization: 'Bearer t1' }, 't1'],
+    [{ 'x-api-key': '' }, undefined],
+    // A non-Bearer Authorization is absent, so it never conflicts either.
+    [{ authorization: 'Basic abc', 'x-api-key': 't1' }, 't1'],
+    // Only the listed headers are read, and x-api-key carries the raw token, not "Bearer ...".
+    [{ 'x-api-key': 'Bearer t1' }, 'Bearer t1'],
+    [{}, undefined],
+  ])('%j -> %p', (headers, token) => {
+    expect(presentedToken(headers, custom)).toBe(token);
+  });
+
+  it('ignores a header that is not listed', () => {
+    expect(presentedToken({ 'x-api-key': 't1' })).toBeUndefined();
+    expect(presentedToken({ 'x-api-key': 't1' }, ['authorization'])).toBeUndefined();
+    expect(presentedToken({ 'x-other': 't1' }, custom)).toBeUndefined();
+  });
+
+  it('does not read authorization when it is not listed', () => {
+    expect(presentedToken({ authorization: 'Bearer t1' }, ['x-api-key'])).toBeUndefined();
+    expect(presentedToken({ authorization: 'Bearer t1', 'x-api-key': 't2' }, ['x-api-key'])).toBe(
+      't2',
+    );
+  });
+
+  it('keeps the Bearer-only parsing for authorization, whatever else is listed', () => {
+    expect(presentedToken({ authorization: 't1' }, custom)).toBeUndefined();
+    expect(presentedToken({ authorization: 'bearer t1' }, custom)).toBe('t1');
+    expect(presentedToken({ authorization: 'Bearer t1 extra' }, custom)).toBeUndefined();
+  });
+
+  it('does not depend on the order of the list', () => {
+    const headers = { 'x-api-key': 't1', authorization: 'Bearer t2' };
+    expect(presentedToken(headers, ['x-api-key', 'authorization'])).toBeUndefined();
+    expect(presentedToken(headers, ['authorization', 'x-api-key'])).toBeUndefined();
+  });
+});
+
+describe('StaticTokenCallerAuth with configured headers', () => {
+  const auth = new StaticTokenCallerAuth(callers, ['authorization', 'x-api-key']);
+  const who = (headers: IncomingHttpHeaders) => auth.authenticate(headers)?.name;
+
+  it('accepts a valid token in x-api-key', () => {
+    expect(who({ 'x-api-key': 'egt_billing' })).toBe('billing');
+  });
+
+  it('refuses an unknown token and a conflict between the listed headers', () => {
+    expect(who({ 'x-api-key': 'egt_nope' })).toBeUndefined();
+    expect(
+      who({ 'x-api-key': 'egt_billing', authorization: 'Bearer egt_reports' }),
+    ).toBeUndefined();
+  });
+
+  it('no longer reads x-egress-token when it is left out of the list', () => {
+    expect(who({ 'x-egress-token': 'egt_billing' })).toBeUndefined();
+  });
+
+  it('still compares in constant time, with no early exit', () => {
+    const crypto = jest.requireActual<typeof import('node:crypto')>('node:crypto');
+    const spy = jest.spyOn(crypto, 'timingSafeEqual');
+    try {
+      who({ 'x-api-key': 'egt_billing' });
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

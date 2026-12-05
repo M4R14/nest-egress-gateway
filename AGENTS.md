@@ -26,7 +26,7 @@ One NestJS feature module per responsibility. `proxy.service.ts` runs the reques
 | Folder | Service | Responsibility |
 |---|---|---|
 | `src/registry/` | `registry.service.ts` | Load and validate the YAML registry at startup (class-validator DTOs in `registry.dto.ts`; `allowedPaths` entries are checked one by one in `load-registry.ts` because they may be strings or `{ path, methods }` objects); find providers and callers. `path-pattern.ts` holds the allowedPaths grammar. |
-| `src/auth/` | `caller-auth.service.ts` | Authenticate the caller. `CallerAuth` interface + `CALLER_AUTH` token is the seam for other schemes; `static-token-caller-auth.ts` is the v0.1 implementation. |
+| `src/auth/` | `caller-auth.service.ts` | Authenticate the caller. `CallerAuth` interface + `CALLER_AUTH` token is the seam for other schemes; `static-token-caller-auth.ts` is the v0.1 implementation; it reads the token from the headers in `gateway.callerTokenHeaders` (`presentedToken`). |
 | `src/rate-limit/` | `rate-limit.service.ts` | Per-caller limit (rate-limiter-flexible, in memory). |
 | `src/policy/` | `access-policy.service.ts` | `allowedCallers` and `allowedPaths` checks (path patterns, then optional methods). |
 | `src/keys/` | `key.service.ts` | Provider keys through the `KeyProvider` interface (`KEY_PROVIDER` token); `env-key-provider.ts` in v0.1. Verifies all keys at startup. |
@@ -44,7 +44,7 @@ Pipeline order (keep it; tests assert it): audit start (request id) -> shutting 
 3. Deny by default: every provider needs `allowedCallers` and `allowedPaths`; "/**" must be written out. A rule with `methods` allows only those methods (GET also covers HEAD); a plain string pattern allows any method, which stays for backward compatibility. Methods are compared exactly, never case-folded.
 4. Never log, echo or return secrets: provider keys, caller tokens, header values, query strings or bodies. The secret-leak e2e test (`test/secret-leak.e2e-spec.ts`) must keep passing; add new error paths to it.
 5. Keep resolved keys and callers off the request object (WeakMaps in the owning service).
-6. Strip `authorization`, `proxy-authorization`, `cookie` and `x-egress-token` before forwarding; strip `x-egress-error` from provider responses.
+6. Strip `authorization`, `proxy-authorization`, `cookie`, `x-egress-token` and every header in `gateway.callerTokenHeaders` before forwarding, then set the provider's auth header (so a provider that also uses `x-api-key` gets its own key); strip `x-egress-error` from provider responses.
 7. The SSRF guard checks every resolved address at connect time. Link-local and cloud metadata addresses stay blocked even with `allowPrivateNetwork`.
 8. No retries of provider calls (payments must not run twice).
 9. Compare token hashes in constant time with no early exit.
@@ -80,6 +80,8 @@ Before every commit all five must pass: `npx tsc --noEmit -p tsconfig.json`, `np
 - Fit: this project suits tools whose code the team writes (the base URL is set in code). Agents that write raw HTTP calls to standard API URLs and must not know about a proxy are better served by transparent proxies (OneCLI, iron-proxy); the README says so.
 
 - Static caller tokens (SHA-256 in config) accepted from `Authorization: Bearer` or `x-egress-token`; up to 5 hashes per caller for rotation overlap.
+- Configurable token headers (2026-12): optional `gateway.callerTokenHeaders` (1 to 5 lower-case names, default `[authorization, x-egress-token]`) so SDKs that send their key in `x-api-key` can use a gateway token as that key. `authorization` keeps Bearer-only parsing, other headers carry the raw token. Different tokens in two listed headers give 401; empty values are absent. The list is passed from the registry to `StaticTokenCallerAuth` and `UpstreamService` (no globals), and every listed header is stripped. Forbidden: the framing headers (same list as provider `auth.name`), `cookie`, `proxy-authorization` and `x-request-id` (kept and logged, so a token there would leak). Setting the list replaces the default, so `authorization` stops working if it is left out.
+- Local agents (2026-12): developers' agents on their own machines are a supported use if the gateway runs elsewhere with TLS, real keys are gone from the laptops and each developer or agent has its own caller (`docs/examples/local-agents.md`). A gateway on the same OS user's machine gives no protection.
 - Keys from env in v0.1, behind `KeyProvider` so stores can be added without touching the proxy.
 - Circuit breaker counts network errors, timeouts and 5xx, not 4xx. A provider 401 after a key change therefore does not open the breaker.
 - The audit log never records the query string. If that is ever needed, the agreed design is: log parameter names only, plus a per-provider allowlist of parameters whose values may be logged.

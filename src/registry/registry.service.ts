@@ -33,6 +33,11 @@ export class RegistryService {
     return this.registry.defaults.rateLimit;
   }
 
+  /** Headers the caller's gateway token may arrive in (lower case). */
+  get callerTokenHeaders(): readonly string[] {
+    return this.registry.gateway.callerTokenHeaders;
+  }
+
   get callers(): ReadonlyMap<string, CallerConfig> {
     return this.registry.callers;
   }

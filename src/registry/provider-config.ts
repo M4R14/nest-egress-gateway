@@ -85,9 +85,24 @@ export interface CallerConfig {
   rateLimit?: RateLimitSettings;
 }
 
+/**
+ * Headers a caller may carry its gateway token in, when `gateway.callerTokenHeaders`
+ * is not set. "authorization" is read as `Bearer <token>`; any other header
+ * carries the raw token.
+ */
+export const DEFAULT_CALLER_TOKEN_HEADERS: readonly string[] = ['authorization', 'x-egress-token'];
+
+/** Gateway-wide settings from the registry's optional `gateway` block. */
+export interface GatewaySettings {
+  /** Lower-case header names, in config order; always filled in. */
+  callerTokenHeaders: readonly string[];
+}
+
 export interface Registry {
   /** Always filled in: the file's `defaults`, or the built-in values. */
   defaults: { rateLimit: RateLimitSettings };
+  /** Always filled in: the file's `gateway` block, or the built-in values. */
+  gateway: GatewaySettings;
   callers: ReadonlyMap<string, CallerConfig>;
   providers: ReadonlyMap<string, ProviderConfig>;
 }
