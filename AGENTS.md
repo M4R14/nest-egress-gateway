@@ -8,7 +8,7 @@ A tool-call gateway for AI agents and backend services, in NestJS. Agents (serve
 
 Target group: teams that build server-side AI agents. Most agent gateways guard the model side (LLM providers, MCP); this project guards the tool side, the arbitrary HTTP APIs an agent's tools call (Stripe, GitHub, Slack, SMS, internal services). Backend service-to-service use stays an equally valid second use.
 
-Status: v0.1 is feature-complete and not yet released (see CHANGELOG.md, "Unreleased").
+Status: v0.1.0 released 2026-12-05 (see CHANGELOG.md); work continues on v0.2.
 
 ### Scope and anti-goals
 
@@ -72,6 +72,7 @@ Before every commit all five must pass: `npx tsc --noEmit -p tsconfig.json`, `np
 - Gateway errors use `sendEgressError` with an `x-egress-error` code; add new codes to the README errors table in pipeline order.
 - Comments explain why, briefly. ASCII only in code and docs (no em dashes or curly quotes). No emojis.
 - Commit messages in the imperative mood. Update CHANGELOG.md "Unreleased" for user-visible changes.
+- Releases: pushing a `v*` tag runs `.github/workflows/release.yml`, which builds and publishes the multi-arch image to GHCR with a provenance attestation. Never push images by hand.
 - GitHub Actions are pinned to full commit SHAs with the tag in a comment. When you change a pin, check the SHA against the tag (`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'`).
 - Dependabot: merge only after CI passes and the release notes show no breaking change that affects this code. Majors of `@nestjs/*`, `typescript` and `@types/node` are ignored on purpose (planned migrations; `@types/node` follows the Node 24 runtime). Close broken PRs with the reason in a comment.
 

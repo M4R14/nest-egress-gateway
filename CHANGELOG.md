@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Container image published to GHCR on release (multi-arch, provenance attestation).
+
 ## [0.1.0] - 2026-12-05
 
 First release.

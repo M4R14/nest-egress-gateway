@@ -32,6 +32,22 @@ curl -s -H 'Authorization: Bearer egt_demo_not_secret' localhost:4100/mock/v1/he
 
 The echo shows the `x-api-key` header the gateway added, and that the caller's `Authorization` header did not reach the provider. `egt_demo_not_secret` is the demo caller's token from `config/providers.example.yaml`; it is public, so never reuse it.
 
+### Run the published image
+
+Tagged releases are published to GHCR for linux/amd64 and linux/arm64. You need your own provider registry (start from `config/providers.example.yaml`); the image reads it from `/app/config/providers.yaml` and listens on port 4100.
+
+```bash
+docker run --rm -p 4100:4100 -e MOCK_API_KEY=... \
+  -v "$PWD/config/providers.yaml:/app/config/providers.yaml:ro" \
+  ghcr.io/m4r14/nest-egress-gateway:0.1.0
+```
+
+Check where the image came from (build provenance attestation, signed by this repository's release workflow):
+
+```bash
+gh attestation verify oci://ghcr.io/m4r14/nest-egress-gateway:0.1.0 --owner M4R14
+```
+
 ## How it works
 
 - Providers are listed in a YAML registry (`config/providers.example.yaml`). Each one has a fixed `upstream`; a request can never choose where it goes.
