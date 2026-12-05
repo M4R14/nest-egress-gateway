@@ -1,5 +1,7 @@
 # nest-egress-gateway
 
+**Your agent's tools never hold the Stripe key.**
+
 A tool-call gateway for AI agents and backend services, in NestJS. Agents and services call third-party APIs (Stripe, GitHub, Slack, SMS, internal services) through it and never hold the provider keys. The gateway gives each caller its own identity, limits it to the paths and HTTP methods you list, rate limits it, blocks SSRF and writes an audit log. Rotating a key touches one place instead of every caller.
 
 Status: work in progress toward v0.1 (core proxy, caller auth, security hardening, audit logging, graceful shutdown and token rotation done; release still to come). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
@@ -71,7 +73,7 @@ Facts as of 2026-12, from each project's GitHub page. Check them before you deci
 - [Infisical Agent Vault](https://github.com/Infisical/agent-vault): an HTTP credential proxy for AI agents, used through `HTTPS_PROXY`. Its README now points users to Agent Vault inside the Infisical platform.
 - [CyberArk Secretless Broker](https://github.com/cyberark/secretless-broker) (Apache-2.0, Go): an older broker that connects apps to databases and HTTP services without the app holding secrets.
 - [LiteLLM](https://github.com/BerriAI/litellm): the same idea for LLM APIs only (virtual keys, budgets).
-- Many agent gateways guard model and MCP traffic (as of 2026-12, for example [Bifrost](https://github.com/maximhq/bifrost), [Gardagent](https://github.com/bedfir/gardagent) and [Black Vault](https://github.com/venkat22022202/black-vault)): gateways for LLM providers and/or MCP traffic with per-agent keys and budgets. This project guards the HTTP tool calls instead, and the two combine well: model calls go to one, tool calls to the other.
+- Many agent gateways guard model and MCP traffic (as of 2026-12, for example [Bifrost](https://github.com/maximhq/bifrost), [Gardagent](https://github.com/bedfir/gardagent) and [Black Vault](https://github.com/venkat22022202/black-vault)): gateways for LLM providers and/or MCP traffic with per-agent keys and budgets. This project guards the HTTP tool calls, and the two combine well: model calls go to one, tool calls to the other. Some newer agent products also scope tool calls by method and path and add approvals, for example Alter ([Launch HN](https://news.ycombinator.com/item?id=50187367), 2026).
 - General API gateways such as [Kong](https://github.com/Kong/kong) and [Apache APISIX](https://github.com/apache/apisix) can inject headers with plugins, but they are full gateways to run and configure.
 
 This project is a small reverse proxy for the HTTP calls that agent tools and backend services make. You change a base URL; there is no MITM and no CA to install. Each caller has its own identity and its own allowlist of providers, paths and methods. Keys come from a pluggable key store (env in v0.1). The code is NestJS and TypeScript, so a backend team can read and change it.
@@ -79,8 +81,19 @@ This project is a small reverse proxy for the HTTP calls that agent tools and ba
 Pick something else when:
 
 - Your agents run untrusted code in sandboxes and must reach APIs through a transparent proxy (`HTTPS_PROXY`): use OneCLI or iron-proxy.
+- Your agent writes raw HTTP calls to the standard API URLs itself (for example from skills or a bash tool) and must not know about a proxy: use a transparent proxy such as OneCLI or iron-proxy. This project fits tools whose code you write, where you set the base URL.
 - You only need cost control for LLM calls: use LiteLLM.
 - You already run Kong or APISIX: use a plugin there.
+
+## Why not Vault or a secrets manager?
+
+Keep using one: the gateway reads its keys from your secrets manager (env injection in v0.1, direct adapters planned). The difference is who holds the key at run time.
+
+- A secrets manager hands the key to the caller. An agent tricked by prompt injection, a leaked log or a compromised service can then use or leak it, and it can call any endpoint the key allows.
+- With the gateway the caller holds only its own gateway token. It can reach only the providers, paths and methods you list, within its rate limit, and every call is in the audit log.
+- Provider-side restricted keys and OAuth scopes help, but they are often coarse. For example, the Gmail scope that lets an agent change labels also lets it send and delete mail; a path and method rule can allow one and refuse the others.
+- Auth proxying is an old pattern, and this project does not claim otherwise. What it adds is a small, tested implementation for agent tools and backend services: per-caller identity, path and method allowlists, an SSRF guard, rate limits and an audit log, with no MITM.
+- Prerequisite: callers must not also hold the provider keys, and their outbound traffic should be limited to the gateway by network policy. Otherwise a caller can go around it.
 
 ## Registry
 
@@ -339,8 +352,8 @@ Traffic from the gateway to providers is TLS, using the OpenSSL bundled with Nod
 
 ## Roadmap
 
-- v0.2 "safe for agents": per-agent quotas per provider and path, provider key hot reload with a kill switch, and filtering secrets out of provider responses.
-- v0.3 "convenient for agents": presets for common APIs, SDK helpers, and human approval for risky calls.
+- v0.2 "safe for agents" (ordered by what users ask for most): per-agent quotas per provider and path; human approval for risky calls, with an approval channel outside the SDK (webhook or CLI); a kill switch for a caller or a provider; explicit deny rules, where a deny always wins over an allow, so a broad allow cannot open a sensitive endpoint.
+- v0.3 "convenient for agents": presets for common APIs, SDK helpers, provider key hot reload, and filtering secrets out of provider responses.
 
 Details and the smaller items are in [AGENTS.md](AGENTS.md).
 

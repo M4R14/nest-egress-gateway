@@ -77,6 +77,8 @@ Before every commit all five must pass: `npx tsc --noEmit -p tsconfig.json`, `np
 
 ## Decisions already made
 
+- Fit: this project suits tools whose code the team writes (the base URL is set in code). Agents that write raw HTTP calls to standard API URLs and must not know about a proxy are better served by transparent proxies (OneCLI, iron-proxy); the README says so.
+
 - Static caller tokens (SHA-256 in config) accepted from `Authorization: Bearer` or `x-egress-token`; up to 5 hashes per caller for rotation overlap.
 - Keys from env in v0.1, behind `KeyProvider` so stores can be added without touching the proxy.
 - Circuit breaker counts network errors, timeouts and 5xx, not 4xx. A provider 401 after a key change therefore does not open the breaker.
@@ -88,8 +90,9 @@ Before every commit all five must pass: `npx tsc --noEmit -p tsconfig.json`, `np
 
 ## Roadmap (not in v0.1)
 
-- v0.2 "safe for agents": per-agent quotas per provider and path; provider key hot reload plus a kill switch; filtering secrets out of provider responses.
-- v0.3 "convenient for agents": presets for common APIs, SDK helpers, human approval for risky calls.
+- v0.2 "safe for agents" (reordered 2026-12-05 by public demand evidence: default-deny with path/method rules, per-agent scope, approvals and rate limits were requested most; key rotation was not): per-agent quotas per provider and path; human approval for risky calls with an approval channel outside the SDK (webhook or CLI); a kill switch for a caller or provider; explicit deny rules where deny always wins over allow (today rules are additive, so a broad "/**" string entry overrides narrower method rules).
+- v0.3 "convenient for agents": presets for common APIs, SDK helpers, provider key hot reload, filtering secrets out of provider responses.
+- Later: caller hierarchies, where a child caller (for example a sub-agent) can never exceed its parent's scope.
 
 Other items:
 

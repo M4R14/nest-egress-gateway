@@ -8,6 +8,7 @@ First release (v0.1) is not out yet.
 
 ### Added
 
+- README: "Why not Vault or a secrets manager?" section, a note on when a transparent proxy fits better, and a v0.2 roadmap reordered by the features users ask for most.
 - Core proxy: a call to `/<provider>/<path>` goes to the provider's fixed upstream with the same method, query and body. Streams (SSE) pass through unchanged.
 - YAML provider registry, validated at startup with every problem listed.
 - Key provider interface with an environment-variable implementation. Keys are read at startup and never logged.
