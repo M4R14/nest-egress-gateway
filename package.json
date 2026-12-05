@@ -3,6 +3,24 @@
   "version": "0.0.1",
   "description": "An egress credential gateway in NestJS: backend services call third-party APIs through it and never hold the provider keys",
   "author": "Vachirawit Laolod",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/M4R14/nest-egress-gateway.git"
+  },
+  "bugs": {
+    "url": "https://github.com/M4R14/nest-egress-gateway/issues"
+  },
+  "homepage": "https://github.com/M4R14/nest-egress-gateway#readme",
+  "keywords": [
+    "egress",
+    "gateway",
+    "credentials",
+    "api-keys",
+    "secrets",
+    "proxy",
+    "nestjs",
+    "ssrf"
+  ],
   "private": true,
   "license": "MIT",
   "scripts": {

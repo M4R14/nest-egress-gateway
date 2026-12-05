@@ -44,6 +44,27 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 
 Rows are in the order the checks run; the last four come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist. Every response, including these errors, carries an `x-request-id` header.
 
+## Why not X?
+
+Facts as of 2026-12, from each project's GitHub page. Check them before you decide.
+
+- [OneCLI](https://github.com/onecli/onecli) (Apache-2.0, TypeScript): a vault and gateway for AI agents. It is a transparent HTTPS proxy. Access is set per vault, with no per-agent rules, and risky calls can wait for an approval step.
+- [iron-proxy](https://github.com/paradigmxyz/iron-proxy) (Apache-2.0, Go): a MITM egress proxy for untrusted workloads such as CI, agents and sandboxes. It has a default-deny host allowlist, swaps proxy tokens for real secrets, keeps an upstream IP deny list and writes an audit trail.
+- [Infisical Agent Vault](https://github.com/Infisical/agent-vault): an HTTP credential proxy for AI agents, used through `HTTPS_PROXY`. Its README now points users to Agent Vault inside the Infisical platform.
+- [CyberArk Secretless Broker](https://github.com/cyberark/secretless-broker) (Apache-2.0, Go): an older broker that connects apps to databases and HTTP services without the app holding secrets.
+- [LiteLLM](https://github.com/BerriAI/litellm): the same idea for LLM APIs only (virtual keys, budgets).
+- General API gateways such as [Kong](https://github.com/Kong/kong) and [Apache APISIX](https://github.com/apache/apisix) can inject headers with plugins, but they are full gateways to run and configure.
+
+This project is a small reverse proxy for backend service-to-service calls. You change a base URL; there is no MITM and no CA to install. Each calling service has its own identity and its own allowlist of providers and paths. Keys come from a pluggable key store (env in v0.1). The code is NestJS and TypeScript, so a backend team can read and change it.
+
+Pick something else when:
+
+- Your callers are AI agents in sandboxes: use OneCLI or iron-proxy.
+- You only need cost control for LLM calls: use LiteLLM.
+- You already run Kong or APISIX: use a plugin there.
+
+For an LLM gateway in front of this one, see [docs/examples/llm-gateway.md](docs/examples/llm-gateway.md).
+
 ## Registry
 
 ```yaml
