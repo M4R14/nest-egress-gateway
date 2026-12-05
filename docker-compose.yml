@@ -1,6 +1,8 @@
 # Local demo: the gateway in front of a fake provider.
 #   docker compose up --build
-#   curl -s localhost:4100/mock/v1/hello     # the echo shows the x-api-key the gateway added
+#   curl -s -H 'Authorization: Bearer egt_demo_not_secret' localhost:4100/mock/v1/hello
+# The echo shows the x-api-key the gateway added and no Authorization header.
+# egt_demo_not_secret is the demo caller's token from providers.example.yaml; it is not a secret.
 services:
   gateway:
     build: .

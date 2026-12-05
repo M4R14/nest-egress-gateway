@@ -17,6 +17,20 @@ export interface ProviderConfig {
   auth: HeaderAuth;
   /** Idle timeout on the upstream socket, so long streams keep working. */
   timeoutMs: number;
+  /** Names of the callers that may use this provider. */
+  allowedCallers: ReadonlySet<string>;
+  /** Path patterns (see path-pattern.ts) a request must match. Deny by default. */
+  allowedPaths: readonly string[];
 }
 
-export type Registry = ReadonlyMap<string, ProviderConfig>;
+/** A calling service. Only the hash of its token is stored, never the token. */
+export interface CallerConfig {
+  name: string;
+  /** SHA-256 of the token, 64 lowercase hex chars. */
+  tokenSha256: string;
+}
+
+export interface Registry {
+  callers: ReadonlyMap<string, CallerConfig>;
+  providers: ReadonlyMap<string, ProviderConfig>;
+}

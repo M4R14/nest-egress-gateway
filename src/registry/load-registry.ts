@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidatorOptions } from 'class-validator';
 import { load } from 'js-yaml';
-import type { ProviderConfig, Registry } from './provider-config';
+import { pathPatternProblem } from './path-pattern';
+import type { CallerConfig, ProviderConfig, Registry } from './provider-config';
 import {
+  CallerConfigDto,
   PROVIDER_NAME_PATTERN,
   ProviderConfigDto,
   RESERVED_PROVIDER_NAMES,
@@ -24,16 +26,71 @@ const VALIDATOR_OPTIONS: ValidatorOptions = {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function nameProblems(name: string): string[] {
+function nameProblems(section: 'callers' | 'providers', name: string): string[] {
   const problems: string[] = [];
   if (!PROVIDER_NAME_PATTERN.test(name)) {
     problems.push(
-      `providers.${name}: "${name}": lowercase letters, digits and dashes, max 63 chars`,
+      `${section}.${name}: "${name}": lowercase letters, digits and dashes, max 63 chars`,
     );
   }
-  if (RESERVED_PROVIDER_NAMES.has(name)) {
-    problems.push(`providers.${name}: "${name}": name is reserved by the gateway`);
+  if (section === 'providers' && RESERVED_PROVIDER_NAMES.has(name)) {
+    problems.push(`${section}.${name}: "${name}": name is reserved by the gateway`);
   }
+  return problems;
+}
+
+/** Validates one map entry against its DTO. Returns undefined, with problems added, if invalid. */
+function validateEntry<T extends object>(
+  cls: new () => T,
+  value: unknown,
+  path: string,
+  problems: string[],
+): T | undefined {
+  if (!isPlainObject(value)) {
+    problems.push(`${path}: must be an object`);
+    return undefined;
+  }
+  const dto = plainToInstance(cls, value, { exposeDefaultValues: true });
+  const errors = flattenValidationErrors(validateSync(dto, VALIDATOR_OPTIONS), path);
+  problems.push(...errors);
+  return errors.length === 0 ? dto : undefined;
+}
+
+function parseCallers(raw: Record<string, unknown>, problems: string[]): Map<string, CallerConfig> {
+  const callers = new Map<string, CallerConfig>();
+  const nameByHash = new Map<string, string>();
+  for (const [name, value] of Object.entries(raw)) {
+    problems.push(...nameProblems('callers', name));
+    const dto = validateEntry(CallerConfigDto, value, `callers.${name}`, problems);
+    if (!dto) continue;
+    // Same hash means same token: the gateway could not tell the two callers apart.
+    const other = nameByHash.get(dto.tokenSha256);
+    if (other !== undefined) {
+      problems.push(`callers.${name}.tokenSha256: same token hash as caller "${other}"`);
+      continue;
+    }
+    nameByHash.set(dto.tokenSha256, name);
+    callers.set(name, { name, tokenSha256: dto.tokenSha256 });
+  }
+  return callers;
+}
+
+/** Checks that need more than one field: caller references and path grammar. */
+function allowlistProblems(
+  path: string,
+  dto: ProviderConfigDto,
+  callerNames: ReadonlySet<string>,
+): string[] {
+  const problems: string[] = [];
+  dto.allowedCallers.forEach((caller, i) => {
+    if (!callerNames.has(caller)) {
+      problems.push(`${path}.allowedCallers[${i}]: "${caller}" is not defined under callers`);
+    }
+  });
+  dto.allowedPaths.forEach((pattern, i) => {
+    const problem = pathPatternProblem(pattern);
+    if (problem) problems.push(`${path}.allowedPaths[${i}]: "${pattern}": ${problem}`);
+  });
   return problems;
 }
 
@@ -51,7 +108,27 @@ function toProviderConfig(name: string, dto: ProviderConfigDto): ProviderConfig 
       key: { env: dto.auth.key.env },
     },
     timeoutMs: dto.timeoutMs,
+    allowedCallers: new Set(dto.allowedCallers),
+    allowedPaths: [...dto.allowedPaths],
   };
+}
+
+function parseProviders(
+  raw: Record<string, unknown>,
+  callerNames: ReadonlySet<string>,
+  problems: string[],
+): Map<string, ProviderConfig> {
+  const providers = new Map<string, ProviderConfig>();
+  for (const [name, value] of Object.entries(raw)) {
+    problems.push(...nameProblems('providers', name));
+    const path = `providers.${name}`;
+    const dto = validateEntry(ProviderConfigDto, value, path, problems);
+    if (!dto) continue;
+    const errors = allowlistProblems(path, dto, callerNames);
+    problems.push(...errors);
+    if (errors.length === 0) providers.set(name, toProviderConfig(name, dto));
+  }
+  return providers;
 }
 
 /** Parses registry YAML text. Throws RegistryError with every problem listed. */
@@ -64,7 +141,7 @@ export function parseRegistry(yamlText: string, source = 'registry'): Registry {
   }
 
   const problems: string[] = [];
-  const registry = new Map<string, ProviderConfig>();
+  let registry: Registry = { callers: new Map(), providers: new Map() };
 
   if (!isPlainObject(raw)) {
     problems.push('(root): must be an object');
@@ -74,22 +151,15 @@ export function parseRegistry(yamlText: string, source = 'registry'): Registry {
   }
 
   if (problems.length === 0) {
-    // Safe: the file DTO check above proved providers is a non-empty object.
-    const providers = (raw as { providers: Record<string, unknown> }).providers;
-    for (const [name, value] of Object.entries(providers)) {
-      problems.push(...nameProblems(name));
-      if (!isPlainObject(value)) {
-        problems.push(`providers.${name}: must be an object`);
-        continue;
-      }
-      const dto = plainToInstance(ProviderConfigDto, value, { exposeDefaultValues: true });
-      const errors = flattenValidationErrors(
-        validateSync(dto, VALIDATOR_OPTIONS),
-        `providers.${name}`,
-      );
-      problems.push(...errors);
-      if (errors.length === 0) registry.set(name, toProviderConfig(name, dto));
-    }
+    // Safe: the file DTO check above proved both maps are non-empty objects.
+    const file = raw as { callers: Record<string, unknown>; providers: Record<string, unknown> };
+    // References are checked against every name written under callers, even
+    // invalid ones, so one bad caller entry does not cascade into more errors.
+    const callerNames = new Set(Object.keys(file.callers));
+    registry = {
+      callers: parseCallers(file.callers, problems),
+      providers: parseProviders(file.providers, callerNames, problems),
+    };
   }
 
   if (problems.length > 0) {

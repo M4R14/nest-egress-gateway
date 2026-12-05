@@ -2,47 +2,96 @@
 
 An egress credential gateway in NestJS. Backend services call third-party APIs through it and never hold the provider keys: the gateway adds the key on the way out, so rotating a key touches one service instead of every caller.
 
-Status: work in progress toward v0.1 (core proxy done; caller auth, security hardening and release still to come).
+Status: work in progress toward v0.1 (core proxy and caller auth done; audit logging, security hardening and release still to come).
 
 ```
-Backend service --(no provider key)--> egress gateway --(adds key)--> https://api.provider.com
+Backend service --(gateway token)--> egress gateway --(provider key)--> https://api.provider.com
 ```
 
 ## Quick start
 
 ```bash
 docker compose up --build
-curl -s localhost:4100/mock/v1/hello   # the echo shows the x-api-key header the gateway added
+curl -s -H 'Authorization: Bearer egt_demo_not_secret' localhost:4100/mock/v1/hello
 ```
+
+The echo shows the `x-api-key` header the gateway added, and that the caller's `Authorization` header did not reach the provider. `egt_demo_not_secret` is the demo caller's token from `config/providers.example.yaml`; it is public, so never reuse it.
 
 ## How it works
 
 - Providers are listed in a YAML registry (`config/providers.example.yaml`). Each one has a fixed `upstream`; a request can never choose where it goes.
-- A call to `/<provider>/<path>` goes to `<upstream>/<path>` with the same method, query and body, plus the provider's auth header.
+- Every caller authenticates with its own gateway token, and each provider lists which callers may use it (`allowedCallers`) and which paths (`allowedPaths`). Anything not listed is refused.
+- A call to `/<provider>/<path>` goes to `<upstream>/<path>` with the same method, query and body, plus the provider's auth header. The caller's `Authorization`, `Proxy-Authorization`, `Cookie` and `x-egress-token` headers are removed first, so the gateway token never reaches a provider.
 - Keys come from a `KeyProvider`. v0.1 reads environment variables; other stores can plug in behind the same interface.
 - The gateway refuses to start if the registry is invalid or a key is missing, and names only the env var, never its value.
 - Responses from the provider pass through unchanged, including streams (SSE). Errors made by the gateway itself carry an `x-egress-error` header:
 
 | Status | `x-egress-error` | Meaning |
 |---|---|---|
-| 404 | `unknown_provider` | no such provider in the registry |
+| 401 | `unauthenticated` | no gateway token, an unknown token, or two different tokens |
 | 400 | `invalid_path` | dot segments or encoded slashes in the path |
+| 404 | `unknown_provider` | no such provider in the registry |
+| 403 | `caller_not_allowed` | the caller is not in the provider's `allowedCallers` |
+| 403 | `path_not_allowed` | the path matches none of the provider's `allowedPaths` |
 | 503 | `key_unavailable` | the key could not be read |
 | 504 | `upstream_timeout` | the provider went quiet longer than `timeoutMs` (idle timeout) |
 | 502 | `upstream_unreachable` | the provider could not be reached |
 
+Rows are in the order the checks run; the last three come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist.
+
 ## Registry
 
 ```yaml
+callers:
+  notification-service:
+    tokenSha256: "<64 lowercase hex chars>"
+  assistant-service:
+    tokenSha256: "<64 lowercase hex chars>"
+
 providers:
   sms:
     upstream: https://api.sms-provider.example/v1
     auth: { type: header, name: x-api-key, key: { env: SMS_API_KEY } }
     timeoutMs: 30000          # optional, default 30000
+    allowedCallers: [notification-service]
+    allowedPaths: ["/messages", "/status/*"]
   llm:
     upstream: https://api.llm.example
     auth: { type: header, name: Authorization, prefix: "Bearer ", key: { env: LLM_API_KEY } }
+    allowedCallers: [assistant-service]
+    allowedPaths: ["/**"]     # every path, written out on purpose
 ```
+
+The gateway refuses to start, listing every problem, if `callers` is missing or empty, a hash is not 64 lowercase hex chars, two callers share a hash, a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, or has a pattern outside the grammar below.
+
+### Callers and tokens
+
+Each calling service gets one static token. Create one with:
+
+```bash
+npm run token:new
+# token:       egt_...   -> give to the calling service as a secret
+# tokenSha256: 3f9a...   -> paste under callers.<name>.tokenSha256
+```
+
+The token is `egt_` plus 32 random bytes in base64url; the registry holds only its SHA-256, so the config file is not a secret. A caller sends the token in either header:
+
+- `Authorization: Bearer <token>`
+- `x-egress-token: <token>`, for clients whose `Authorization` header is already taken, for example an SDK that puts its `apiKey` setting somewhere else
+
+An `Authorization` header that is not `Bearer <token>` is ignored, so it can sit next to `x-egress-token`. If both headers carry a token and they differ, the request is refused. To rotate a token, add the new hash as a second caller, move the service over, then remove the old entry.
+
+### allowedPaths
+
+Patterns are matched against the path after the provider name, without the query string: for `/sms/status/42?x=1` that is `/status/42`.
+
+- A pattern starts with `/`; segments are split on `/`.
+- `*` matches exactly one non-empty segment: `/status/*` matches `/status/42` but not `/status`, `/status/` or `/status/42/x`.
+- `**` matches zero or more segments and is only allowed as the last segment: `/files/**` matches `/files`, `/files/` and `/files/a/b`. `/**` matches every path, including `/`.
+- Any other segment matches literally and case-sensitively. Literal segments may use letters, digits and `-._~!$&'()+,;=:@`.
+- Rejected: empty segments (`//` or a trailing `/`), `.` and `..` segments, `?`, `#`, `%`, `\`, `*` inside a segment, and `/` on its own (use `/**`).
+
+Paths are compared as received, still percent-encoded, so `/%6Dessages` does not match the literal `/messages`. Encoding can only turn an allow into a deny.
 
 ## Development
 
@@ -51,11 +100,12 @@ npm install
 npm test            # unit tests
 npm run test:e2e    # gateway against a mock provider
 npm run lint
+npm run token:new   # new caller token and its hash
 ```
 
 ## Not in v0.1
 
-Request signing (HMAC, OAuth refresh), secret-store adapters other than env, a dashboard, forward-proxy/MITM mode.
+Request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
 
 ## License
 

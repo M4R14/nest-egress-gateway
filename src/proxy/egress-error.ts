@@ -6,6 +6,9 @@ import type { ServerResponse } from 'node:http';
  * provider, which pass through unchanged.
  */
 export type EgressErrorCode =
+  | 'unauthenticated'
+  | 'caller_not_allowed'
+  | 'path_not_allowed'
   | 'unknown_provider'
   | 'invalid_path'
   | 'key_unavailable'
@@ -19,6 +22,7 @@ export function sendEgressError(
   status: number,
   code: EgressErrorCode,
   message: string,
+  extraHeaders: Record<string, string> = {},
 ): void {
   if (res.headersSent) {
     // Mid-stream failure: the status line is gone, so cut the connection
@@ -28,6 +32,7 @@ export function sendEgressError(
   }
   const body = JSON.stringify({ error: { code, message } });
   res.writeHead(status, {
+    ...extraHeaders,
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
     [EGRESS_ERROR_HEADER]: code,

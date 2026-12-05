@@ -16,7 +16,8 @@
     "test": "jest",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "mock": "node mock-provider/server.js"
+    "mock": "node mock-provider/server.js",
+    "token:new": "node scripts/new-token.mjs"
   },
   "jest": {
     "moduleFileExtensions": [

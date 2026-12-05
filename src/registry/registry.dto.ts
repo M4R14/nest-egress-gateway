@@ -1,7 +1,10 @@
 import 'reflect-metadata';
 import { Type } from 'class-transformer';
 import {
+  ArrayNotEmpty,
+  ArrayUnique,
   Equals,
+  IsArray,
   IsDefined,
   IsInt,
   IsNotEmptyObject,
@@ -18,7 +21,10 @@ import {
 /** Names that would collide with the gateway's own routes. */
 export const RESERVED_PROVIDER_NAMES: ReadonlySet<string> = new Set(['healthz']);
 
+/** Used for provider and caller names alike. */
 export const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+export const TOKEN_SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 /**
  * Headers the gateway must never let a config overwrite: they control
@@ -140,14 +146,42 @@ export class ProviderConfigDto {
   @IsPositive()
   @Max(300_000)
   timeoutMs: number = 30_000;
+
+  /** Each name must also be defined under `callers`; the loader checks that. */
+  @IsArray()
+  @ArrayNotEmpty({ message: 'at least one caller is required' })
+  @IsString({ each: true })
+  @ArrayUnique({ message: 'must not contain duplicates' })
+  allowedCallers!: string[];
+
+  /** Pattern grammar is checked by the loader (path-pattern.ts). */
+  @IsArray()
+  @ArrayNotEmpty({
+    message: 'at least one path pattern is required; use "/**" to allow every path',
+  })
+  @IsString({ each: true })
+  @ArrayUnique({ message: 'must not contain duplicates' })
+  allowedPaths!: string[];
+}
+
+export class CallerConfigDto {
+  @IsString()
+  @Matches(TOKEN_SHA256_PATTERN, {
+    message: 'must be the SHA-256 of the token as 64 lowercase hex chars',
+  })
+  tokenSha256!: string;
 }
 
 /**
- * class-validator cannot check the values of a name -> provider map, so
- * `providers` is only checked for shape here; each entry is validated
- * as a ProviderConfigDto by the loader.
+ * class-validator cannot check the values of a name -> entry map, so
+ * `callers` and `providers` are only checked for shape here; each entry is
+ * validated as a CallerConfigDto or ProviderConfigDto by the loader.
  */
 export class RegistryFileDto {
+  @IsObject()
+  @IsNotEmptyObject({}, { message: 'at least one caller is required' })
+  callers!: Record<string, unknown>;
+
   @IsObject()
   @IsNotEmptyObject({}, { message: 'at least one provider is required' })
   providers!: Record<string, unknown>;
