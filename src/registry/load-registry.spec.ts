@@ -365,12 +365,12 @@ describe('parseRegistry', () => {
       [
         'duplicate path',
         valid.replace('allowedPaths: ["/**"]', 'allowedPaths: ["/**", "/**"]'),
-        /providers\.llm\.allowedPaths: must not contain duplicates/,
+        /providers\.llm\.allowedPaths\[1\]: same path and methods as allowedPaths\[0\]/,
       ],
       [
         'non-string path',
         valid.replace('allowedPaths: ["/**"]', 'allowedPaths: [7]'),
-        /providers\.llm\.allowedPaths: .*string/,
+        /providers\.llm\.allowedPaths\[0\]: must be a path string or an object/,
       ],
       [
         'relative path',
@@ -405,6 +405,93 @@ describe('parseRegistry', () => {
       ['bare root', valid.replace('"/status/*"', '"/"'), /allowedPaths\[1\]: .*use "\/\*\*"/],
     ])('rejects %s', (_label, yaml, message) => {
       rejects(yaml, message);
+    });
+  });
+
+  describe('allowedPaths with methods', () => {
+    /** Replaces the sms provider's allowedPaths with the given YAML flow sequence. */
+    const withPaths = (paths: string) =>
+      valid.replace('allowedPaths: ["/messages", "/status/*"]', `allowedPaths: ${paths}`);
+
+    it('keeps a string entry as a string and normalizes an object entry', () => {
+      const yaml = withPaths('["/ping", { path: "/messages", methods: [GET, POST] }]');
+      expect(parseRegistry(yaml).providers.get('sms')!.allowedPaths).toEqual([
+        '/ping',
+        { path: '/messages', methods: ['GET', 'POST'] },
+      ]);
+    });
+
+    it('accepts every supported method', () => {
+      const all = '[GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]';
+      const yaml = withPaths(`[{ path: "/x", methods: ${all} }]`);
+      expect(parseRegistry(yaml).providers.get('sms')!.allowedPaths).toEqual([
+        { path: '/x', methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] },
+      ]);
+    });
+
+    it('allows the same pattern twice with different method sets', () => {
+      const yaml = withPaths(
+        '[{ path: "/a", methods: [GET] }, { path: "/a", methods: [POST] }, "/a"]',
+      );
+      expect(parseRegistry(yaml).providers.get('sms')!.allowedPaths).toHaveLength(3);
+    });
+
+    it.each([
+      [
+        'a lower-case method',
+        '[{ path: "/a", methods: [get] }]',
+        /providers\.sms\.allowedPaths\[0\]\.methods: invalid method "get"; use uppercase names from GET, HEAD/,
+      ],
+      [
+        'an unknown method',
+        '[{ path: "/a", methods: [GET, TRACE] }]',
+        /allowedPaths\[0\]\.methods: invalid method "TRACE"/,
+      ],
+      [
+        'a non-string method',
+        '[{ path: "/a", methods: [1] }]',
+        /allowedPaths\[0\]\.methods: invalid method 1;/,
+      ],
+      [
+        'empty methods',
+        '[{ path: "/a", methods: [] }]',
+        /allowedPaths\[0\]\.methods: at least one method is required/,
+      ],
+      [
+        'methods that is not a list',
+        '[{ path: "/a", methods: GET }]',
+        /allowedPaths\[0\]\.methods: is required; write the path as a plain string/,
+      ],
+      [
+        'missing methods',
+        '[{ path: "/a" }]',
+        /allowedPaths\[0\]\.methods: is required; write the path as a plain string/,
+      ],
+      [
+        'a repeated method',
+        '[{ path: "/a", methods: [GET, GET] }]',
+        /allowedPaths\[0\]\.methods: must not contain duplicates/,
+      ],
+      ['a missing path', '[{ methods: [GET] }]', /allowedPaths\[0\]\.path: .*string/],
+      [
+        'a bad pattern in an object',
+        '["/ok", { path: "/a/../b", methods: [GET] }]',
+        /providers\.sms\.allowedPaths\[1\]\.path: "\/a\/\.\.\/b": .*"\." or "\.\."/,
+      ],
+      [
+        'an unknown key (a typo must not drop the method limit)',
+        '[{ path: "/a", method: [GET] }]',
+        /allowedPaths\[0\]\.method: .*should not exist/,
+      ],
+      [
+        'the same path and method set twice, in another order',
+        '[{ path: "/a", methods: [GET, POST] }, { path: "/a", methods: [POST, GET] }]',
+        /allowedPaths\[1\]: same path and methods as allowedPaths\[0\]/,
+      ],
+      ['a null entry', '["/ok", null]', /allowedPaths\[1\]: must be a path string or an object/],
+      ['an array entry', '[["/a"]]', /allowedPaths\[0\]: must be a path string or an object/],
+    ])('rejects %s', (_label, paths, message) => {
+      rejects(withPaths(paths), message);
     });
   });
 

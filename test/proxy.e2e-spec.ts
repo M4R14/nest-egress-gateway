@@ -48,6 +48,14 @@ providers:
     auth: { type: header, name: x-api-key, key: { env: SMS_KEY } }
     allowedCallers: [billing]
     allowedPaths: ["/v1/messages", "/v1/items/*", "/v1/files/**"]
+  github:
+    upstream: ${mockBase}
+    allowPrivateNetwork: true
+    auth: { type: header, name: authorization, prefix: "Bearer ", key: { env: LLM_KEY } }
+    allowedCallers: [billing]
+    allowedPaths:
+      - { path: "/repos/*/issues", methods: [GET] }
+      - { path: "/repos/*/issues/*/comments", methods: [POST] }
 `,
       { env: { SMS_KEY: 'sms-secret', LLM_KEY: 'llm-secret' } },
     );
@@ -316,6 +324,52 @@ providers:
     ])('refuses %s', async (path) => {
       const res = await http().get(path).expect(403);
       expect(res.headers['x-egress-error']).toBe('path_not_allowed');
+    });
+
+    describe('method rules', () => {
+      it('allows GET on a rule limited to GET, and HEAD with it', async () => {
+        const res = await http().get('/github/repos/o/issues?state=open').expect(200);
+        expect((res.body as Echo).url).toBe('/repos/o/issues?state=open');
+        await http().head('/github/repos/o/issues').expect(200);
+      });
+
+      it.each(['post', 'put', 'patch', 'delete'] as const)(
+        'refuses %s with 403 method_not_allowed, and the provider is never contacted',
+        async (verb) => {
+          const before = mock.hits.length;
+          const res = await http()[verb]('/github/repos/o/issues').send('{}').expect(403);
+          expect(res.headers['x-egress-error']).toBe('method_not_allowed');
+          // Neither the path nor the method is echoed.
+          expect(res.body).toEqual({
+            error: {
+              code: 'method_not_allowed',
+              message: 'method not allowed for this path on provider "github"',
+            },
+          });
+          expect(mock.hits.length).toBe(before);
+        },
+      );
+
+      it('allows POST only where a rule lists it', async () => {
+        await http().post('/github/repos/o/issues/7/comments').send('{}').expect(200);
+        const before = mock.hits.length;
+        const res = await http().get('/github/repos/o/issues/7/comments').expect(403);
+        expect(res.headers['x-egress-error']).toBe('method_not_allowed');
+        expect(mock.hits.length).toBe(before);
+      });
+
+      it('keeps path_not_allowed when no pattern matches, whatever the method', async () => {
+        for (const verb of ['get', 'post'] as const) {
+          const res = await http()[verb]('/github/repos/o/pulls').expect(403);
+          expect(res.headers['x-egress-error']).toBe('path_not_allowed');
+        }
+      });
+
+      it('a plain string entry still allows any method', async () => {
+        for (const verb of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+          await http()[verb]('/narrow/v1/messages').send('{}').expect(200);
+        }
+      });
     });
 
     it('"/**" allows every path, including the root', async () => {

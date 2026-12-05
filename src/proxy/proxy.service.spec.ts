@@ -161,6 +161,7 @@ describe('ProxyService pipeline', () => {
       { name: 'billing' },
       provider,
       '/v1/messages',
+      'GET',
     );
     // The provider prefix is cut and the query kept.
     expect(req.url).toBe('/v1/messages?x=1');
@@ -261,6 +262,7 @@ describe('ProxyService pipeline', () => {
   it.each([
     ['caller_not_allowed', 'caller "billing" may not use provider "sms"'],
     ['path_not_allowed', 'path not allowed for provider "sms"'],
+    ['method_not_allowed', 'method not allowed for this path on provider "sms"'],
   ] as const)('answers 403 %s and stops before the key fetch', async (code, message) => {
     const t = setup({ decision: { ok: false, code, message } });
     await t.run().done;

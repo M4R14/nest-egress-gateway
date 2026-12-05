@@ -1,12 +1,25 @@
 # nest-egress-gateway
 
-An egress credential gateway in NestJS. Backend services call third-party APIs through it and never hold the provider keys: the gateway adds the key on the way out, so rotating a key touches one service instead of every caller.
+A tool-call gateway for AI agents and backend services, in NestJS. Agents and services call third-party APIs (Stripe, GitHub, Slack, SMS, internal services) through it and never hold the provider keys. The gateway gives each caller its own identity, limits it to the paths and HTTP methods you list, rate limits it, blocks SSRF and writes an audit log. Rotating a key touches one place instead of every caller.
 
 Status: work in progress toward v0.1 (core proxy, caller auth, security hardening, audit logging, graceful shutdown and token rotation done; release still to come). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
 
 ```
-Backend service --(gateway token)--> egress gateway --(provider key)--> https://api.provider.com
+Agent or service --(gateway token)--> egress gateway --(provider key)--> https://api.provider.com
 ```
+
+### Where it fits
+
+Most agent gateways guard the model side. This one guards the tool side: the HTTP APIs an agent's tools call.
+
+```
+                        +--> LLM gateway ----------> OpenAI / Anthropic / ...    model calls
+agent app (server-side) |
+                        +--> this gateway ---------> Stripe / GitHub / Slack /   tool calls
+                                                     SMS / internal APIs
+```
+
+Backend service-to-service calls use it the same way, with no agent involved. For a worked agent example see [docs/examples/vercel-ai-sdk.md](docs/examples/vercel-ai-sdk.md); for an LLM gateway in front of this one, see [docs/examples/llm-gateway.md](docs/examples/llm-gateway.md).
 
 ## Quick start
 
@@ -20,7 +33,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 ## How it works
 
 - Providers are listed in a YAML registry (`config/providers.example.yaml`). Each one has a fixed `upstream`; a request can never choose where it goes.
-- Every caller authenticates with its own gateway token, and each provider lists which callers may use it (`allowedCallers`) and which paths (`allowedPaths`). Anything not listed is refused.
+- Every caller authenticates with its own gateway token, and each provider lists which callers may use it (`allowedCallers`) and which paths, optionally limited to HTTP methods (`allowedPaths`). Anything not listed is refused: "read GitHub issues" and "create a charge" are different rules.
 - A call to `/<provider>/<path>` goes to `<upstream>/<path>` with the same method, query and body, plus the provider's auth header. The caller's `Authorization`, `Proxy-Authorization`, `Cookie` and `x-egress-token` headers are removed first, so the gateway token never reaches a provider.
 - Keys come from a `KeyProvider`. v0.1 reads environment variables; other stores can plug in behind the same interface.
 - The gateway refuses to start if the registry is invalid or a key is missing, and names only the env var, never its value.
@@ -40,6 +53,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 | 404 | `unknown_provider` | no such provider in the registry |
 | 403 | `caller_not_allowed` | the caller is not in the provider's `allowedCallers` |
 | 403 | `path_not_allowed` | the path matches none of the provider's `allowedPaths` |
+| 403 | `method_not_allowed` | a pattern matches the path, but none of the matching entries allows the request's method |
 | 503 | `key_unavailable` | the key could not be read |
 | 503 | `upstream_circuit_open` | the provider's circuit breaker is open; the provider was not contacted |
 | 502 | `upstream_blocked` | the upstream resolved to an address the guard blocks |
@@ -57,17 +71,16 @@ Facts as of 2026-12, from each project's GitHub page. Check them before you deci
 - [Infisical Agent Vault](https://github.com/Infisical/agent-vault): an HTTP credential proxy for AI agents, used through `HTTPS_PROXY`. Its README now points users to Agent Vault inside the Infisical platform.
 - [CyberArk Secretless Broker](https://github.com/cyberark/secretless-broker) (Apache-2.0, Go): an older broker that connects apps to databases and HTTP services without the app holding secrets.
 - [LiteLLM](https://github.com/BerriAI/litellm): the same idea for LLM APIs only (virtual keys, budgets).
+- Many agent gateways guard model and MCP traffic (as of 2026-12, for example [Bifrost](https://github.com/maximhq/bifrost), [Gardagent](https://github.com/bedfir/gardagent) and [Black Vault](https://github.com/venkat22022202/black-vault)): gateways for LLM providers and/or MCP traffic with per-agent keys and budgets. This project guards the HTTP tool calls instead, and the two combine well: model calls go to one, tool calls to the other.
 - General API gateways such as [Kong](https://github.com/Kong/kong) and [Apache APISIX](https://github.com/apache/apisix) can inject headers with plugins, but they are full gateways to run and configure.
 
-This project is a small reverse proxy for backend service-to-service calls. You change a base URL; there is no MITM and no CA to install. Each calling service has its own identity and its own allowlist of providers and paths. Keys come from a pluggable key store (env in v0.1). The code is NestJS and TypeScript, so a backend team can read and change it.
+This project is a small reverse proxy for the HTTP calls that agent tools and backend services make. You change a base URL; there is no MITM and no CA to install. Each caller has its own identity and its own allowlist of providers, paths and methods. Keys come from a pluggable key store (env in v0.1). The code is NestJS and TypeScript, so a backend team can read and change it.
 
 Pick something else when:
 
-- Your callers are AI agents in sandboxes: use OneCLI or iron-proxy.
+- Your agents run untrusted code in sandboxes and must reach APIs through a transparent proxy (`HTTPS_PROXY`): use OneCLI or iron-proxy.
 - You only need cost control for LLM calls: use LiteLLM.
 - You already run Kong or APISIX: use a plugin there.
-
-For an LLM gateway in front of this one, see [docs/examples/llm-gateway.md](docs/examples/llm-gateway.md).
 
 ## Registry
 
@@ -91,7 +104,9 @@ providers:
     circuitBreaker:           # optional; any field left out keeps its default
       volumeThreshold: 10
     allowedCallers: [notification-service]
-    allowedPaths: ["/messages", "/status/*"]
+    allowedPaths:             # a string allows any method; an object limits the methods
+      - "/status/*"
+      - { path: "/messages", methods: [GET, POST] }
   llm:
     upstream: https://api.llm.example
     auth: { type: header, name: Authorization, prefix: "Bearer ", key: { env: LLM_API_KEY } }
@@ -99,7 +114,7 @@ providers:
     allowedPaths: ["/**"]     # every path, written out on purpose
 ```
 
-The gateway refuses to start, listing every problem, if `callers` is missing or empty, a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, a caller's hash list is empty or longer than 5, the same hash is listed twice (in one caller or in two), a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, or has a pattern outside the grammar below.
+The gateway refuses to start, listing every problem, if `callers` is missing or empty, a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, a caller's hash list is empty or longer than 5, the same hash is listed twice (in one caller or in two), a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, has a pattern outside the grammar below, or lists an unknown, lower-case, empty or repeated method.
 
 ### Callers and tokens
 
@@ -131,6 +146,23 @@ Patterns are matched against the path after the provider name, without the query
 - Rejected: empty segments (`//` or a trailing `/`), `.` and `..` segments, `?`, `#`, `%`, `\`, `*` inside a segment, and `/` on its own (use `/**`).
 
 Paths are compared as received, still percent-encoded, so `/%6Dessages` does not match the literal `/messages`. Encoding can only turn an allow into a deny.
+
+#### Methods
+
+Each entry is either a pattern string, which allows any method (as before, so existing registries keep working), or an object that limits the methods:
+
+```yaml
+allowedPaths:
+  - "/health"                                            # any method
+  - { path: "/repos/*/issues", methods: [GET] }          # read only
+  - { path: "/repos/*/issues/*/comments", methods: [POST] }
+```
+
+- `methods` is required in the object form, non-empty, without repeats, in upper case, from `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`. Write a plain string to allow every method.
+- Allowing `GET` also allows `HEAD`, since a HEAD answer is a GET answer without a body. `HEAD` alone does not allow `GET`.
+- A request passes when some entry's pattern matches the path and that entry has no `methods` or lists the request's method. Entries are not exclusive: the same pattern may appear with different method sets, and a request is allowed if any of them allows it. The same pattern with the same method set twice is an error.
+- If a pattern matches but no matching entry allows the method, the answer is 403 `method_not_allowed`. If no pattern matches at all it stays 403 `path_not_allowed`. Neither message repeats the path or the method.
+- Methods are compared exactly as received. A rule with `methods` never matches a lower-case or unusual method; a plain string entry does not look at the method at all.
 
 ### Rate limit
 
@@ -254,7 +286,7 @@ One Nest module per responsibility, each with its own service under `src/`:
 | `auth/` | `caller-auth.service.ts` | `authenticate(headers)` through the `CallerAuth` seam (static tokens today, JWT later) |
 | `keys/` | `key.service.ts` | `getKey(provider)` through the `KeyProvider` seam (env today); checks all keys at startup |
 | `rate-limit/` | `rate-limit.service.ts` | Per-caller request budget (`rate-limiter-flexible`, in memory): ok, or how long to wait |
-| `policy/` | `access-policy.service.ts` | Caller and path allowlists: ok, `caller_not_allowed` or `path_not_allowed` |
+| `policy/` | `access-policy.service.ts` | Caller, path and method allowlists: ok, `caller_not_allowed`, `path_not_allowed` or `method_not_allowed` |
 | `upstream/` | `upstream.service.ts` | Per-provider agent (SSRF guard), circuit breaker and reverse proxy; closes them last on shutdown |
 | `audit/` | `audit.service.ts` | Request id and the one JSON audit line per request |
 | `shutdown/` | `shutdown.service.ts` | Draining on SIGTERM: counts running requests and waits for them before anything is torn down |
@@ -278,11 +310,39 @@ npm run token:new   # new caller token and its hash
 
 See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
 
+### Security test matrix
+
+Each protection and the test file that proves it. Unit and property tests are in `src/`, end-to-end tests in `test/`.
+
+| Protection | Proven by |
+|---|---|
+| Token auth (missing, wrong, hash as token, conflicting headers) | `test/proxy.e2e-spec.ts` ("caller authentication"), `src/auth/static-token-caller-auth.spec.ts` |
+| Enumeration: 401 before 404, so providers cannot be listed without a token | `test/proxy.e2e-spec.ts` ("checks the token before the provider") |
+| Path and method allowlists, deny by default | `test/proxy.e2e-spec.ts` ("allowlists", "method rules"), `src/policy/access-policy.service.spec.ts`, `src/registry/path-pattern.spec.ts` |
+| Caller credentials stripped before forwarding | `test/proxy.e2e-spec.ts` ("header stripping") |
+| Forged `x-egress-error` from a provider removed | `test/proxy.e2e-spec.ts` ("strips an x-egress-error header") |
+| SSRF guard: private, loopback, metadata and DNS-resolved addresses | `test/hardening.e2e-spec.ts` ("SSRF guard"), `src/upstream/ip-policy.spec.ts`, `src/upstream/upstream-agent.spec.ts` |
+| Dot-segment and encoded traversal, including `..;` | `src/proxy/split-path.spec.ts`, `test/proxy.e2e-spec.ts` |
+| No secret in any error path, log line or audit line | `test/secret-leak.e2e-spec.ts` |
+| Rate limit | `test/rate-limit.e2e-spec.ts`, `src/rate-limit/rate-limit.service.spec.ts` |
+| Circuit breaker | `test/hardening.e2e-spec.ts` ("circuit breaker"), `src/upstream/circuit-breaker.spec.ts` |
+| Graceful shutdown on SIGTERM, tested on the built process | `test/shutdown-process.e2e-spec.ts`, `test/shutdown.e2e-spec.ts` |
+| Parsers never throw and match as specified (fast-check) | `src/proxy/split-path.property.spec.ts`, `src/registry/path-pattern.property.spec.ts`, `src/policy/access-policy.property.spec.ts` |
+
+Outbound TLS and post-quantum key exchange are covered by a one-time check, not a test: see [Transport security](#transport-security).
+
 ### Transport security
 
 The gateway listens on plain HTTP. Caller tokens cross the network in cleartext unless TLS is terminated in front of it, so in production **you must put a TLS terminator in front of the gateway**: a load balancer, an ingress controller or a service mesh, ideally with mutual TLS so only your services can connect. Where the platform offers a choice of TLS policies, pick one that supports a hybrid post-quantum key exchange. Do not publish the gateway's port directly.
 
 Traffic from the gateway to providers is TLS, using the OpenSSL bundled with Node. Node 24 ships OpenSSL 3.5, which offers the hybrid `X25519MLKEM768` key exchange by default. On 2026-12-05 the maintainer checked that a request from Node 24.13.1 (OpenSSL 3.5.5) to Cloudflare negotiated `kex=X25519MLKEM768`. If a provider does not support it, TLS falls back to classical `X25519`, which leaves recorded traffic open to harvest-now-decrypt-later attacks. A per-provider option to require post-quantum TLS is planned for v0.2. Caller tokens are stored as SHA-256 hashes of 256 random bits, which keeps a comfortable margin against quantum search.
+
+## Roadmap
+
+- v0.2 "safe for agents": per-agent quotas per provider and path, provider key hot reload with a kill switch, and filtering secrets out of provider responses.
+- v0.3 "convenient for agents": presets for common APIs, SDK helpers, and human approval for risky calls.
+
+Details and the smaller items are in [AGENTS.md](AGENTS.md).
 
 ## Not in v0.1
 

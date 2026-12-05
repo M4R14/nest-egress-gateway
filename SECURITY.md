@@ -18,7 +18,7 @@ No version has been released yet. Until v0.1 is out, only the latest commit on `
 ### Trust boundaries
 
 - **Trusted:** the registry config file and the process environment (including the provider keys in it). Whoever can change them controls the gateway.
-- **Authenticated, but possibly compromised:** callers. A caller holds a gateway token, and the gateway limits each one to the providers (`allowedCallers`) and paths (`allowedPaths`) the registry gives it. A stolen token can do exactly what that caller may do, and no more.
+- **Authenticated, but possibly compromised:** callers. A caller holds a gateway token, and the gateway limits each one to the providers (`allowedCallers`) and paths, optionally limited to HTTP methods (`allowedPaths`), the registry gives it. A stolen token can do exactly what that caller may do, and no more.
 - **Untrusted:** provider responses. Status, headers and bodies are passed through to the caller unchanged; the gateway does not parse or clean them.
 
 ### What the gateway protects against

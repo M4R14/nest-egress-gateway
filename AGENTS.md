@@ -4,7 +4,9 @@ Instructions for coding agents (and humans) who continue work on this repository
 
 ## What this project is
 
-An egress credential gateway in NestJS. Backend services call third-party APIs through it and never hold the provider keys. The gateway authenticates the calling service, checks that caller and path against an allowlist, adds the provider's key, and forwards the request to a fixed upstream. Rotating a provider key touches one service instead of every caller.
+A tool-call gateway for AI agents and backend services, in NestJS. Agents (server-side apps built with the Vercel AI SDK, OpenAI Agents SDK, LangChain and similar) and backend services call third-party HTTP APIs through it and never hold the provider keys. The gateway authenticates the caller, checks caller, path and HTTP method against an allowlist, adds the provider's key, and forwards the request to a fixed upstream. Rotating a provider key touches one place instead of every caller.
+
+Target group: teams that build server-side AI agents. Most agent gateways guard the model side (LLM providers, MCP); this project guards the tool side, the arbitrary HTTP APIs an agent's tools call (Stripe, GitHub, Slack, SMS, internal services). Backend service-to-service use stays an equally valid second use.
 
 Status: v0.1 is feature-complete and not yet released (see CHANGELOG.md, "Unreleased").
 
@@ -12,7 +14,7 @@ Status: v0.1 is feature-complete and not yet released (see CHANGELOG.md, "Unrele
 
 These were decided when the project started. Do not drift from them without the maintainer agreeing:
 
-- It is a small reverse proxy for backend service-to-service calls. It is not a general API gateway (no routing DSL, no plugin system, no dashboard) and not a forward/MITM proxy.
+- It is a small reverse proxy for the HTTP calls that agent tools and backend services make. It is not a general API gateway (no routing DSL, no plugin system, no dashboard) and not a forward/MITM proxy.
 - Security mistakes count as failure even if the feature "works": no open proxy, no SSRF, no secrets in logs or responses.
 - Installing and trying it must stay under 10 minutes (`docker compose up --build` plus one curl).
 - It must stay explainable against existing tools; the README "Why not X?" section is the reference. Keep it honest when you change scope.
@@ -23,23 +25,23 @@ One NestJS feature module per responsibility. `proxy.service.ts` runs the reques
 
 | Folder | Service | Responsibility |
 |---|---|---|
-| `src/registry/` | `registry.service.ts` | Load and validate the YAML registry at startup (class-validator DTOs in `registry.dto.ts`); find providers and callers. `path-pattern.ts` holds the allowedPaths grammar. |
+| `src/registry/` | `registry.service.ts` | Load and validate the YAML registry at startup (class-validator DTOs in `registry.dto.ts`; `allowedPaths` entries are checked one by one in `load-registry.ts` because they may be strings or `{ path, methods }` objects); find providers and callers. `path-pattern.ts` holds the allowedPaths grammar. |
 | `src/auth/` | `caller-auth.service.ts` | Authenticate the caller. `CallerAuth` interface + `CALLER_AUTH` token is the seam for other schemes; `static-token-caller-auth.ts` is the v0.1 implementation. |
 | `src/rate-limit/` | `rate-limit.service.ts` | Per-caller limit (rate-limiter-flexible, in memory). |
-| `src/policy/` | `access-policy.service.ts` | `allowedCallers` and `allowedPaths` checks. |
+| `src/policy/` | `access-policy.service.ts` | `allowedCallers` and `allowedPaths` checks (path patterns, then optional methods). |
 | `src/keys/` | `key.service.ts` | Provider keys through the `KeyProvider` interface (`KEY_PROVIDER` token); `env-key-provider.ts` in v0.1. Verifies all keys at startup. |
 | `src/upstream/` | `upstream.service.ts` | Per-provider agents with the SSRF guard (`upstream-agent.ts`, `ip-policy.ts`), circuit breakers (`circuit-breaker.ts`, opossum), forwarding via http-proxy-middleware. |
 | `src/audit/` | `audit.service.ts` | Request id and one JSON audit line per request. |
 | `src/shutdown/` | `shutdown.service.ts` | Draining on SIGTERM: health 503, refuse new requests, wait for in-flight ones, then let upstream tear down. |
 | `src/proxy/` | `proxy.service.ts` | The pipeline. `egress-proxy.middleware.ts` is only an adapter; `split-path.ts` and `egress-error.ts` are pure helpers. |
 
-Pipeline order (keep it; tests assert it): audit start (request id) -> shutting down? (503) -> authenticate (401) -> rate limit (429) -> split path (400/404) -> find provider (404) -> access policy (403) -> get key (503) -> forward through the breaker (503 circuit open, 502/504, or the provider's response unchanged) -> audit finish.
+Pipeline order (keep it; tests assert it): audit start (request id) -> shutting down? (503) -> authenticate (401) -> rate limit (429) -> split path (400/404) -> find provider (404) -> access policy (403: caller, then path, then method) -> get key (503) -> forward through the breaker (503 circuit open, 502/504, or the provider's response unchanged) -> audit finish.
 
 ## Security rules (do not break)
 
 1. The upstream comes only from the registry. Never build a target URL from request data.
 2. Authenticate before anything that reveals configuration (provider names, paths).
-3. Deny by default: every provider needs `allowedCallers` and `allowedPaths`; "/**" must be written out.
+3. Deny by default: every provider needs `allowedCallers` and `allowedPaths`; "/**" must be written out. A rule with `methods` allows only those methods (GET also covers HEAD); a plain string pattern allows any method, which stays for backward compatibility. Methods are compared exactly, never case-folded.
 4. Never log, echo or return secrets: provider keys, caller tokens, header values, query strings or bodies. The secret-leak e2e test (`test/secret-leak.e2e-spec.ts`) must keep passing; add new error paths to it.
 5. Keep resolved keys and callers off the request object (WeakMaps in the owning service).
 6. Strip `authorization`, `proxy-authorization`, `cookie` and `x-egress-token` before forwarding; strip `x-egress-error` from provider responses.
@@ -80,14 +82,21 @@ Before every commit all five must pass: `npx tsc --noEmit -p tsconfig.json`, `np
 - Circuit breaker counts network errors, timeouts and 5xx, not 4xx. A provider 401 after a key change therefore does not open the breaker.
 - The audit log never records the query string. If that is ever needed, the agreed design is: log parameter names only, plus a per-provider allowlist of parameters whose values may be logged.
 - Rate limits are per instance (memory); a shared store is future work.
+- Target group (2026-12): teams building server-side AI agents, with backend service-to-service use as a second equal use. The positioning is "guards the tool side"; do not turn it into an LLM or MCP gateway (the README "Why not X?" section says so).
+- Method rules (2026-12): an `allowedPaths` entry is a string (any method) or `{ path, methods }`. Rules are not exclusive: a request passes if any matching entry allows it. `method_not_allowed` is a separate 403 code, returned only when some pattern matched the path, so `path_not_allowed` keeps meaning "no pattern matched". Neither message echoes the path or method. `methods` is required in the object form (a typo such as `method:` is an unknown-key error, not an open rule).
 - Outbound TLS uses Node 24's OpenSSL 3.5, which negotiates hybrid post-quantum key exchange (X25519MLKEM768) with providers that support it. Callers must reach the gateway through TLS terminated in front of it.
 
 ## Roadmap (not in v0.1)
 
+- v0.2 "safe for agents": per-agent quotas per provider and path; provider key hot reload plus a kill switch; filtering secrets out of provider responses.
+- v0.3 "convenient for agents": presets for common APIs, SDK helpers, human approval for risky calls.
+
+Other items:
+
 - Provider key hot reload without restart: a file-based `KeyProvider` that watches a mounted secret, and a secrets-manager adapter with a TTL cache that refreshes after a provider 401.
 - Short-lived caller credentials, in this order: `expiresAt` per caller token; then either gateway-issued short-lived JWTs (HMAC) or platform identity (Kubernetes service account tokens, cloud IAM).
 - Per-provider `requirePostQuantumTls` (refuse instead of falling back to classical key exchange).
-- Alerts from the audit log (new path per caller, volume spikes); optional human approval and budgets for AI-agent callers.
+- Alerts from the audit log (new path per caller, volume spikes); budgets for AI-agent callers (human approval is in v0.3 above).
 - Request signing (HMAC, OAuth refresh) for providers that need it.
 - Upgrades that need deliberate work: http-proxy-middleware 4 (ESM-only; the Jest/ts-jest setup must load ESM first; it drops the unmaintained http-proxy and its util._extend deprecation warning), NestJS 12, TypeScript 7.
 

@@ -29,6 +29,8 @@ providers:
       key: { env: MOCK_API_KEY }
     allowedCallers: [demo-service]
     # Deny by default. "*" is one segment, a final "**" is any number of segments.
+    # A string allows any method. To limit methods, write an object instead:
+    #   allowedPaths: [{ path: "/v1/**", methods: [GET] }]
     allowedPaths: ["/v1/**"]
 
   # Example: an API that wants "Authorization: Bearer <key>" and streams.

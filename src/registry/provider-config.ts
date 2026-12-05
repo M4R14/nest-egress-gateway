@@ -41,6 +41,19 @@ export const DEFAULT_RATE_LIMIT: Readonly<RateLimitSettings> = {
   durationSeconds: 60,
 };
 
+/** Methods an `allowedPaths` rule may list. Matching is exact; GET also covers HEAD (see policy). */
+export const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+/** A path pattern limited to some methods. */
+export interface PathRule {
+  path: string;
+  methods: readonly HttpMethod[];
+}
+
+/** A plain pattern string allows every method; a PathRule only the listed ones. */
+export type AllowedPath = string | PathRule;
+
 export interface ProviderConfig {
   name: string;
   upstream: URL;
@@ -49,8 +62,8 @@ export interface ProviderConfig {
   timeoutMs: number;
   /** Names of the callers that may use this provider. */
   allowedCallers: ReadonlySet<string>;
-  /** Path patterns (see path-pattern.ts) a request must match. Deny by default. */
-  allowedPaths: readonly string[];
+  /** Path patterns (see path-pattern.ts), each optionally limited to methods. Deny by default. */
+  allowedPaths: readonly AllowedPath[];
   /**
    * Also allow private, unique local, loopback and carrier-grade NAT
    * upstream addresses (see ip-policy.ts). Link-local and metadata

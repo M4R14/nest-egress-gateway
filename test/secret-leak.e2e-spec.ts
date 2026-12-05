@@ -24,6 +24,7 @@ const KEYS = {
   DOWN_KEY: 'leak-down-key-Lm77cK',
   NARROW_KEY: 'leak-narrow-key-Jd09sH',
   VAULT_KEY: 'leak-vault-key-Qa55rY',
+  READONLY_KEY: 'leak-readonly-key-Hf28tU',
 };
 const WRONG_TOKEN = 'egt_wrong_token_Vb63kE';
 const SECRETS = [
@@ -108,6 +109,13 @@ providers:
     auth: { type: header, name: x-api-key, key: { env: NARROW_KEY } }
     allowedCallers: [billing]
     allowedPaths: ["/v1/only"]
+  readonly:
+    upstream: ${mock.base}
+    allowPrivateNetwork: true
+    auth: { type: header, name: x-api-key, key: { env: READONLY_KEY } }
+    allowedCallers: [billing]
+    allowedPaths:
+      - { path: "/v1/items", methods: [GET] }
   vault:
     upstream: ${mock.base}
     allowPrivateNetwork: true
@@ -167,6 +175,7 @@ providers:
       'caller_not_allowed',
     );
     await expectGatewayError(asBilling().get('/narrow/v1/other'), 403, 'path_not_allowed');
+    await expectGatewayError(asBilling().post('/readonly/v1/items'), 403, 'method_not_allowed');
     await expectGatewayError(asBilling().get('/blocked/v1'), 502, 'upstream_blocked');
     await expectGatewayError(asBilling().get('/down/v1'), 502, 'upstream_unreachable');
     await expectGatewayError(asBilling().get('/down/v1'), 502, 'upstream_unreachable');
@@ -174,12 +183,12 @@ providers:
     await expectGatewayError(asBilling().get('/llm/slow?ms=1000'), 504, 'upstream_timeout');
     await expectGatewayError(asBilling().get('/vault/v1'), 503, 'key_unavailable');
 
-    // 12 requests, 12 audit lines; wait for the last ones to land.
+    // 13 requests, 13 audit lines; wait for the last ones to land.
     await waitFor(() =>
       written
         .join('')
         .split('\n')
-        .filter((l) => l.includes('"requestId"')).length >= 12
+        .filter((l) => l.includes('"requestId"')).length >= 13
         ? true
         : undefined,
     );
@@ -193,7 +202,7 @@ providers:
     expect(output).toContain('provider "down" circuit opened');
     expect(output).toContain('provider "llm" timed out');
     expect(output).toContain('key for provider "vault" unavailable');
-    expect(errorResponses.length).toBe(20);
+    expect(errorResponses.length).toBe(22);
   });
 
   it.each(SECRETS.map((secret) => [secret]))(

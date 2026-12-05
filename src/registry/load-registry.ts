@@ -6,8 +6,10 @@ import { load } from 'js-yaml';
 import { blockedAddressReason } from '../upstream/ip-policy';
 import { pathPatternProblem } from './path-pattern';
 import {
+  type AllowedPath,
   type CallerConfig,
   DEFAULT_RATE_LIMIT,
+  type HttpMethod,
   type ProviderConfig,
   type RateLimitSettings,
   type Registry,
@@ -15,6 +17,7 @@ import {
 import {
   CallerConfigDto,
   CircuitBreakerDto,
+  PathRuleDto,
   PROVIDER_NAME_PATTERN,
   ProviderConfigDto,
   type RateLimitDto,
@@ -98,8 +101,8 @@ function parseCallers(raw: Record<string, unknown>, problems: string[]): Map<str
   return callers;
 }
 
-/** Checks that need more than one field: caller references and path grammar. */
-function allowlistProblems(
+/** Checks that need more than one field: caller references. */
+function callerProblems(
   path: string,
   dto: ProviderConfigDto,
   callerNames: ReadonlySet<string>,
@@ -110,11 +113,53 @@ function allowlistProblems(
       problems.push(`${path}.allowedCallers[${i}]: "${caller}" is not defined under callers`);
     }
   });
-  dto.allowedPaths.forEach((pattern, i) => {
-    const problem = pathPatternProblem(pattern);
-    if (problem) problems.push(`${path}.allowedPaths[${i}]: "${pattern}": ${problem}`);
-  });
   return problems;
+}
+
+/** Same pattern and same method set (in any order) is the same rule. */
+const ruleKey = (rule: AllowedPath): string =>
+  typeof rule === 'string' ? rule : `${rule.path} ${[...rule.methods].sort().join(',')}`;
+
+/**
+ * Checks every `allowedPaths` entry: a pattern string (any method) or a
+ * `{ path, methods }` object. Done by hand because class-validator cannot
+ * check an array that mixes strings and objects.
+ */
+function parseAllowedPaths(
+  path: string,
+  entries: readonly unknown[],
+  problems: string[],
+): AllowedPath[] {
+  const rules: AllowedPath[] = [];
+  const firstIndex = new Map<string, number>();
+  entries.forEach((entry, i) => {
+    const at = `${path}.allowedPaths[${i}]`;
+    let rule: AllowedPath | undefined;
+    if (typeof entry === 'string') {
+      const problem = pathPatternProblem(entry);
+      if (problem) problems.push(`${at}: "${entry}": ${problem}`);
+      else rule = entry;
+    } else if (isPlainObject(entry)) {
+      const dto = validateEntry(PathRuleDto, entry, at, problems);
+      if (dto) {
+        const problem = pathPatternProblem(dto.path);
+        if (problem) problems.push(`${at}.path: "${dto.path}": ${problem}`);
+        else rule = { path: dto.path, methods: [...dto.methods] as HttpMethod[] };
+      }
+    } else {
+      problems.push(`${at}: must be a path string or an object with "path" and "methods"`);
+    }
+    if (rule === undefined) return;
+    const key = ruleKey(rule);
+    const first = firstIndex.get(key);
+    if (first !== undefined) {
+      problems.push(`${at}: same path and methods as allowedPaths[${first}]`);
+      return;
+    }
+    firstIndex.set(key, i);
+    rules.push(rule);
+  });
+  return rules;
 }
 
 /**
@@ -134,7 +179,11 @@ function upstreamAddressProblem(path: string, dto: ProviderConfigDto): string | 
   return `${path}.upstream: ${host} is ${reason}; ${fix}`;
 }
 
-function toProviderConfig(name: string, dto: ProviderConfigDto): ProviderConfig {
+function toProviderConfig(
+  name: string,
+  dto: ProviderConfigDto,
+  allowedPaths: AllowedPath[],
+): ProviderConfig {
   const upstream = new URL(dto.upstream);
   // "https://api.example.com/v2/" and ".../v2" mean the same base path.
   upstream.pathname = upstream.pathname.replace(/\/+$/, '');
@@ -150,7 +199,7 @@ function toProviderConfig(name: string, dto: ProviderConfigDto): ProviderConfig 
     },
     timeoutMs: dto.timeoutMs,
     allowedCallers: new Set(dto.allowedCallers),
-    allowedPaths: [...dto.allowedPaths],
+    allowedPaths,
     allowPrivateNetwork: dto.allowPrivateNetwork,
     circuitBreaker: {
       errorThresholdPercentage: breaker.errorThresholdPercentage,
@@ -172,11 +221,12 @@ function parseProviders(
     const path = `providers.${name}`;
     const dto = validateEntry(ProviderConfigDto, value, path, problems);
     if (!dto) continue;
-    const errors = allowlistProblems(path, dto, callerNames);
+    const errors = callerProblems(path, dto, callerNames);
+    const allowedPaths = parseAllowedPaths(path, dto.allowedPaths, errors);
     const addressProblem = upstreamAddressProblem(path, dto);
     if (addressProblem) errors.push(addressProblem);
     problems.push(...errors);
-    if (errors.length === 0) providers.set(name, toProviderConfig(name, dto));
+    if (errors.length === 0) providers.set(name, toProviderConfig(name, dto, allowedPaths));
   }
   return providers;
 }

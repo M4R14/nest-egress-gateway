@@ -11,6 +11,7 @@ export type EgressErrorCode =
   | 'rate_limited'
   | 'caller_not_allowed'
   | 'path_not_allowed'
+  | 'method_not_allowed'
   | 'unknown_provider'
   | 'invalid_path'
   | 'key_unavailable'

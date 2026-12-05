@@ -20,8 +20,8 @@ export type ProxyRequest = IncomingMessage & { originalUrl?: string };
  *
  * Checks run in this order: shutting down (503), caller token (401), rate limit (429),
  * path shape (400/404),
- * provider exists (404), caller allowed (403), path allowed (403), key (503),
- * circuit breaker (503), then the call itself: blocked address (502),
+ * provider exists (404), caller allowed (403), path allowed (403), method allowed (403),
+ * key (503), circuit breaker (503), then the call itself: blocked address (502),
  * timeout (504), unreachable (502).
  */
 @Injectable()
@@ -100,8 +100,8 @@ export class ProxyService {
     }
     record.provider = provider.name;
 
-    // 6. Allowlists: caller, then path.
-    const decision = this.policy.check(caller, provider, split.path);
+    // 6. Allowlists: caller, then path, then method.
+    const decision = this.policy.check(caller, provider, split.path, req.method ?? '');
     if (!decision.ok) {
       fail(403, decision.code, decision.message);
       return;

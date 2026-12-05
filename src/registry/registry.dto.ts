@@ -22,7 +22,7 @@ import {
   registerDecorator,
   type ValidationOptions,
 } from 'class-validator';
-import { DEFAULT_CIRCUIT_BREAKER } from './provider-config';
+import { DEFAULT_CIRCUIT_BREAKER, HTTP_METHODS } from './provider-config';
 
 /** Names that would collide with the gateway's own routes. */
 export const RESERVED_PROVIDER_NAMES: ReadonlySet<string> = new Set(['healthz']);
@@ -160,6 +160,45 @@ export class CircuitBreakerDto {
   resetTimeoutMs: number = DEFAULT_CIRCUIT_BREAKER.resetTimeoutMs;
 }
 
+const isKnownMethod = (method: unknown): boolean =>
+  (HTTP_METHODS as readonly unknown[]).includes(method);
+
+// Passes for a non-array: IsArray reports that case alone.
+const isMethodList = (value: unknown): boolean =>
+  !Array.isArray(value) || value.every(isKnownMethod);
+
+/** Like `rule`, but names the offending items; class-validator's `each` would not. */
+function IsMethodList(options?: ValidationOptions): PropertyDecorator {
+  return (target, propertyKey) =>
+    registerDecorator({
+      name: 'isMethodList',
+      target: target.constructor,
+      propertyName: propertyKey as string,
+      options,
+      validator: {
+        validate: isMethodList,
+        defaultMessage: (args) => {
+          const bad = (args?.value as unknown[]).filter((m) => !isKnownMethod(m));
+          const shown = bad.map((m) => JSON.stringify(m)).join(', ');
+          return `invalid method ${shown}; use uppercase names from ${HTTP_METHODS.join(', ')}`;
+        },
+      },
+    });
+}
+
+/** An `allowedPaths` entry in object form. A plain string means every method. */
+export class PathRuleDto {
+  /** Pattern grammar is checked by the loader (path-pattern.ts). */
+  @IsString()
+  path!: string;
+
+  @IsArray({ message: 'is required; write the path as a plain string to allow every method' })
+  @ArrayNotEmpty({ message: 'at least one method is required' })
+  @ArrayUnique({ message: 'must not contain duplicates' })
+  @IsMethodList()
+  methods!: string[];
+}
+
 export class ProviderConfigDto {
   @IsString()
   @IsParsableUrl()
@@ -187,14 +226,16 @@ export class ProviderConfigDto {
   @ArrayUnique({ message: 'must not contain duplicates' })
   allowedCallers!: string[];
 
-  /** Pattern grammar is checked by the loader (path-pattern.ts). */
+  /**
+   * Strings or `{ path, methods }` objects. class-validator cannot check an
+   * array of mixed types, so only the array itself is checked here; the
+   * loader checks each entry (pattern grammar, PathRuleDto, duplicates).
+   */
   @IsArray()
   @ArrayNotEmpty({
     message: 'at least one path pattern is required; use "/**" to allow every path',
   })
-  @IsString({ each: true })
-  @ArrayUnique({ message: 'must not contain duplicates' })
-  allowedPaths!: string[];
+  allowedPaths!: unknown[];
 
   /** Opt-in for private, loopback and CGNAT upstreams; see ip-policy.ts. */
   @IsBoolean()
