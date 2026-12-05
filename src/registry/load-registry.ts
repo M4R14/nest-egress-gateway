@@ -1,11 +1,14 @@
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidatorOptions } from 'class-validator';
 import { load } from 'js-yaml';
+import { blockedAddressReason } from '../proxy/ip-policy';
 import { pathPatternProblem } from './path-pattern';
 import type { CallerConfig, ProviderConfig, Registry } from './provider-config';
 import {
   CallerConfigDto,
+  CircuitBreakerDto,
   PROVIDER_NAME_PATTERN,
   ProviderConfigDto,
   RESERVED_PROVIDER_NAMES,
@@ -94,10 +97,28 @@ function allowlistProblems(
   return problems;
 }
 
+/**
+ * Node connects to an IP-literal upstream without calling `lookup`, so the
+ * runtime guard never sees it: check it here instead, once, at startup.
+ */
+function upstreamAddressProblem(path: string, dto: ProviderConfigDto): string | undefined {
+  // URL keeps IPv6 literals in brackets and normalises IPv4 forms like "2130706433".
+  const host = new URL(dto.upstream).hostname.replace(/^\[(.*)\]$/, '$1');
+  if (isIP(host) === 0) return undefined;
+  const reason = blockedAddressReason(host, dto.allowPrivateNetwork);
+  if (reason === undefined) return undefined;
+  const fix =
+    blockedAddressReason(host, true) === undefined
+      ? 'set allowPrivateNetwork: true to allow it'
+      : 'which is always blocked';
+  return `${path}.upstream: ${host} is ${reason}; ${fix}`;
+}
+
 function toProviderConfig(name: string, dto: ProviderConfigDto): ProviderConfig {
   const upstream = new URL(dto.upstream);
   // "https://api.example.com/v2/" and ".../v2" mean the same base path.
   upstream.pathname = upstream.pathname.replace(/\/+$/, '');
+  const breaker = dto.circuitBreaker ?? new CircuitBreakerDto();
   return {
     name,
     upstream,
@@ -110,6 +131,13 @@ function toProviderConfig(name: string, dto: ProviderConfigDto): ProviderConfig 
     timeoutMs: dto.timeoutMs,
     allowedCallers: new Set(dto.allowedCallers),
     allowedPaths: [...dto.allowedPaths],
+    allowPrivateNetwork: dto.allowPrivateNetwork,
+    circuitBreaker: {
+      errorThresholdPercentage: breaker.errorThresholdPercentage,
+      volumeThreshold: breaker.volumeThreshold,
+      rollingCountTimeoutMs: breaker.rollingCountTimeoutMs,
+      resetTimeoutMs: breaker.resetTimeoutMs,
+    },
   };
 }
 
@@ -125,6 +153,8 @@ function parseProviders(
     const dto = validateEntry(ProviderConfigDto, value, path, problems);
     if (!dto) continue;
     const errors = allowlistProblems(path, dto, callerNames);
+    const addressProblem = upstreamAddressProblem(path, dto);
+    if (addressProblem) errors.push(addressProblem);
     problems.push(...errors);
     if (errors.length === 0) providers.set(name, toProviderConfig(name, dto));
   }

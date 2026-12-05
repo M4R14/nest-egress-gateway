@@ -5,18 +5,22 @@ import {
   ArrayUnique,
   Equals,
   IsArray,
+  IsBoolean,
   IsDefined,
   IsInt,
   IsNotEmptyObject,
   IsObject,
+  IsOptional,
   IsPositive,
   IsString,
   Matches,
   Max,
+  Min,
   ValidateNested,
   registerDecorator,
   type ValidationOptions,
 } from 'class-validator';
+import { DEFAULT_CIRCUIT_BREAKER } from './provider-config';
 
 /** Names that would collide with the gateway's own routes. */
 export const RESERVED_PROVIDER_NAMES: ReadonlySet<string> = new Set(['healthz']);
@@ -127,6 +131,30 @@ export class HeaderAuthDto {
   key!: KeyRefDto;
 }
 
+/** Optional per-provider override; any field left out keeps its default. */
+export class CircuitBreakerDto {
+  /** opossum opens when the rate is above this, so 100 would never open. */
+  @IsInt()
+  @Min(1)
+  @Max(99)
+  errorThresholdPercentage: number = DEFAULT_CIRCUIT_BREAKER.errorThresholdPercentage;
+
+  @IsInt()
+  @Min(1)
+  @Max(10_000)
+  volumeThreshold: number = DEFAULT_CIRCUIT_BREAKER.volumeThreshold;
+
+  @IsInt()
+  @Min(1_000)
+  @Max(600_000)
+  rollingCountTimeoutMs: number = DEFAULT_CIRCUIT_BREAKER.rollingCountTimeoutMs;
+
+  @IsInt()
+  @Min(1_000)
+  @Max(3_600_000)
+  resetTimeoutMs: number = DEFAULT_CIRCUIT_BREAKER.resetTimeoutMs;
+}
+
 export class ProviderConfigDto {
   @IsString()
   @IsParsableUrl()
@@ -162,6 +190,16 @@ export class ProviderConfigDto {
   @IsString({ each: true })
   @ArrayUnique({ message: 'must not contain duplicates' })
   allowedPaths!: string[];
+
+  /** Opt-in for private, loopback and CGNAT upstreams; see ip-policy.ts. */
+  @IsBoolean()
+  allowPrivateNetwork: boolean = false;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CircuitBreakerDto)
+  circuitBreaker?: CircuitBreakerDto;
 }
 
 export class CallerConfigDto {

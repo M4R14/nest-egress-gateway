@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { parseRegistry, RegistryError } from './load-registry';
+import { join } from 'node:path';
+import { loadRegistry, parseRegistry, RegistryError } from './load-registry';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const BILLING_HASH = sha256('egt_billing');
@@ -46,6 +47,13 @@ describe('parseRegistry', () => {
     expect(sms.timeoutMs).toBe(30_000);
     expect(providers.get('llm')!.auth.prefix).toBe('Bearer ');
     expect(providers.get('llm')!.timeoutMs).toBe(120_000);
+    expect(sms.allowPrivateNetwork).toBe(false);
+    expect(sms.circuitBreaker).toEqual({
+      errorThresholdPercentage: 50,
+      volumeThreshold: 5,
+      rollingCountTimeoutMs: 10_000,
+      resetTimeoutMs: 30_000,
+    });
   });
 
   it('loads callers and allowlists', () => {
@@ -244,6 +252,145 @@ describe('parseRegistry', () => {
     });
   });
 
+  describe('allowPrivateNetwork and IP-literal upstreams', () => {
+    const withUpstream = (upstream: string, optIn = false) =>
+      valid.replace(
+        'upstream: https://api.sms.example.com/v1/',
+        `upstream: ${upstream}${optIn ? '\n    allowPrivateNetwork: true' : ''}`,
+      );
+
+    it('parses the opt-in', () => {
+      const sms = parseRegistry(withUpstream('http://10.0.0.5:8080', true)).providers.get('sms')!;
+      expect(sms.allowPrivateNetwork).toBe(true);
+    });
+
+    it.each([
+      'http://93.184.216.34',
+      'https://[2606:4700:4700::1111]/v1',
+      'https://api.sms.example.com',
+      // Hostnames are checked at connect time, not here.
+      'http://localhost:4010',
+    ])('accepts %s without the opt-in', (upstream) => {
+      expect(() => parseRegistry(withUpstream(upstream))).not.toThrow();
+    });
+
+    it.each([
+      ['http://127.0.0.1:4010', '127.0.0.1 is a loopback address'],
+      ['http://10.0.0.5', '10.0.0.5 is a private address'],
+      ['http://[::1]:4010', '::1 is a loopback address'],
+      ['http://[fd12::1]', 'fd12::1 is a unique local address'],
+      ['http://100.64.0.1', '100.64.0.1 is a carrier-grade NAT address'],
+    ])('refuses %s unless opted in', (upstream, reason) => {
+      rejects(
+        withUpstream(upstream),
+        new RegExp(`providers\\.sms\\.upstream: ${reason.replace(/\./g, '\\.')}`),
+        /set allowPrivateNetwork: true to allow it/,
+      );
+      expect(() => parseRegistry(withUpstream(upstream, true))).not.toThrow();
+    });
+
+    it.each([
+      ['http://169.254.169.254/latest', '169.254.169.254 is a link-local address'],
+      ['http://169.254.170.2', '169.254.170.2 is a link-local address'],
+      // URL normalises the decimal form to 169.254.169.254.
+      ['http://2852039166', '169.254.169.254 is a link-local address'],
+      ['http://[fd00:ec2::254]', 'fd00:ec2::254 is a cloud metadata address'],
+      ['http://[::ffff:169.254.169.254]', 'is a link-local address'],
+      ['http://[fe80::1]', 'fe80::1 is a link-local address'],
+      ['http://0.0.0.0:4010', '0.0.0.0 is an unspecified address'],
+    ])('always refuses %s, even with the opt-in', (upstream, reason) => {
+      for (const optIn of [false, true]) {
+        rejects(withUpstream(upstream, optIn), new RegExp(reason), /which is always blocked/);
+      }
+    });
+
+    it.each([
+      ['a string', '"yes"'],
+      ['a number', '1'],
+    ])('rejects allowPrivateNetwork as %s', (_label, value) => {
+      rejects(
+        valid.replace('timeoutMs: 120000', `allowPrivateNetwork: ${value}`),
+        /providers\.llm\.allowPrivateNetwork: .*boolean/,
+      );
+    });
+  });
+
+  describe('circuitBreaker', () => {
+    const withBreaker = (block: string) =>
+      valid.replace('timeoutMs: 120000', `timeoutMs: 120000\n    circuitBreaker: ${block}`);
+
+    it('merges a partial override with the defaults', () => {
+      const llm = parseRegistry(
+        withBreaker('{ volumeThreshold: 3, resetTimeoutMs: 5000 }'),
+      ).providers.get('llm')!;
+      expect(llm.circuitBreaker).toEqual({
+        errorThresholdPercentage: 50,
+        volumeThreshold: 3,
+        rollingCountTimeoutMs: 10_000,
+        resetTimeoutMs: 5_000,
+      });
+    });
+
+    it('accepts a full override', () => {
+      const block =
+        '{ errorThresholdPercentage: 25, volumeThreshold: 10, rollingCountTimeoutMs: 60000, resetTimeoutMs: 120000 }';
+      expect(parseRegistry(withBreaker(block)).providers.get('llm')!.circuitBreaker).toEqual({
+        errorThresholdPercentage: 25,
+        volumeThreshold: 10,
+        rollingCountTimeoutMs: 60_000,
+        resetTimeoutMs: 120_000,
+      });
+    });
+
+    it.each([
+      ['an unknown key', '{ retries: 3 }', /circuitBreaker\.retries: .*should not exist/],
+      [
+        'a misspelt key',
+        '{ resetTimeout: 3000 }',
+        /circuitBreaker\.resetTimeout: .*should not exist/,
+      ],
+      ['a list', '[1]', /circuitBreaker: .*object/],
+      ['a string', 'on', /circuitBreaker: .*object/],
+      [
+        'threshold 0',
+        '{ errorThresholdPercentage: 0 }',
+        /errorThresholdPercentage: .*not be less than 1/,
+      ],
+      [
+        'threshold 100',
+        '{ errorThresholdPercentage: 100 }',
+        /errorThresholdPercentage: .*not be greater than 99/,
+      ],
+      [
+        'a fractional threshold',
+        '{ errorThresholdPercentage: 50.5 }',
+        /errorThresholdPercentage: .*integer/,
+      ],
+      ['volumeThreshold 0', '{ volumeThreshold: 0 }', /volumeThreshold: .*not be less than 1/],
+      ['a string volumeThreshold', '{ volumeThreshold: "5" }', /volumeThreshold: .*integer/],
+      [
+        'a tiny window',
+        '{ rollingCountTimeoutMs: 10 }',
+        /rollingCountTimeoutMs: .*not be less than 1000/,
+      ],
+      [
+        'a huge window',
+        '{ rollingCountTimeoutMs: 600001 }',
+        /rollingCountTimeoutMs: .*not be greater than 600000/,
+      ],
+      ['a tiny reset', '{ resetTimeoutMs: 999 }', /resetTimeoutMs: .*not be less than 1000/],
+      ['a negative reset', '{ resetTimeoutMs: -1 }', /resetTimeoutMs: .*not be less than 1000/],
+      [
+        'a huge reset',
+        '{ resetTimeoutMs: 3600001 }',
+        /resetTimeoutMs: .*not be greater than 3600000/,
+      ],
+      ['a null field', '{ volumeThreshold: null }', /volumeThreshold: .*integer/],
+    ])('rejects %s', (_label, block, message) => {
+      rejects(withBreaker(block), message);
+    });
+  });
+
   it('lists every problem at once', () => {
     const yaml = valid
       .replace(REPORTS_HASH, 'bad')
@@ -255,6 +402,14 @@ describe('parseRegistry', () => {
       /providers\.sms\.allowedCallers\[0\]: "ghost"/,
       /providers\.llm\.allowedPaths\[0\]: "nope"/,
     );
+  });
+
+  it('loads the shipped example config used by the docker compose demo', () => {
+    const { providers } = loadRegistry(join(__dirname, '../../config/providers.example.yaml'));
+    const mock = providers.get('mock')!;
+    expect(mock.upstream.hostname).toBe('mock-provider');
+    // The demo mock sits on a private Docker network address.
+    expect(mock.allowPrivateNetwork).toBe(true);
   });
 
   it('never puts a hash in an error message', () => {

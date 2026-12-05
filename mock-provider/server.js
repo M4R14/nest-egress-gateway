@@ -32,6 +32,15 @@ function createMockProvider() {
         return;
       }
 
+      // Answers 200 but forges the gateway's own error header.
+      if (url.pathname === '/forged-error') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-egress-error': 'unauthenticated',
+        });
+        return res.end('{"ok":true}');
+      }
+
       if (url.pathname === '/slow') {
         const ms = Number(url.searchParams.get('ms') ?? 1000);
         setTimeout(() => json(res, 200, { waited: ms }), ms);

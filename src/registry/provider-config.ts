@@ -11,6 +11,24 @@ export interface HeaderAuth {
   key: KeyRef;
 }
 
+export interface CircuitBreakerSettings {
+  /** Opens when the failure rate in the window is above this percentage. */
+  errorThresholdPercentage: number;
+  /** Calls needed in the window before the breaker may open at all. */
+  volumeThreshold: number;
+  /** Length of the rolling statistics window. */
+  rollingCountTimeoutMs: number;
+  /** How long the breaker stays open before letting one trial call through. */
+  resetTimeoutMs: number;
+}
+
+export const DEFAULT_CIRCUIT_BREAKER: Readonly<CircuitBreakerSettings> = {
+  errorThresholdPercentage: 50,
+  volumeThreshold: 5,
+  rollingCountTimeoutMs: 10_000,
+  resetTimeoutMs: 30_000,
+};
+
 export interface ProviderConfig {
   name: string;
   upstream: URL;
@@ -21,6 +39,13 @@ export interface ProviderConfig {
   allowedCallers: ReadonlySet<string>;
   /** Path patterns (see path-pattern.ts) a request must match. Deny by default. */
   allowedPaths: readonly string[];
+  /**
+   * Also allow private, unique local, loopback and carrier-grade NAT
+   * upstream addresses (see ip-policy.ts). Link-local and metadata
+   * addresses stay blocked either way.
+   */
+  allowPrivateNetwork: boolean;
+  circuitBreaker: CircuitBreakerSettings;
 }
 
 /** A calling service. Only the hash of its token is stored, never the token. */

@@ -12,6 +12,8 @@ export type EgressErrorCode =
   | 'unknown_provider'
   | 'invalid_path'
   | 'key_unavailable'
+  | 'upstream_circuit_open'
+  | 'upstream_blocked'
   | 'upstream_timeout'
   | 'upstream_unreachable';
 

@@ -1,92 +1,61 @@
-import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/app.setup';
-import { EnvKeyProvider } from '../src/keys/env-key-provider';
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createMockProvider } = require('../mock-provider/server.js') as {
-  createMockProvider: () => Server;
-};
-
-type Echo = { method: string; url: string; headers: Record<string, string>; body: string };
-
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-const BILLING_TOKEN = 'egt_billing_e2e_token';
-const REPORTS_TOKEN = 'egt_reports_e2e_token';
-const CALLERS = `
-callers:
-  billing:
-    tokenSha256: "${sha256(BILLING_TOKEN)}"
-  reports:
-    tokenSha256: "${sha256(REPORTS_TOKEN)}"
-`;
+import {
+  BILLING_TOKEN,
+  CALLERS,
+  createApp,
+  type Echo,
+  type Mock,
+  REPORTS_TOKEN,
+  sha256,
+  startMock,
+} from './support';
 
 describe('egress proxy (e2e)', () => {
-  let mock: Server;
+  let mock: Mock;
   let app: NestExpressApplication;
   let mockBase: string;
 
-  async function createApp(yaml: string, env: NodeJS.ProcessEnv) {
-    const dir = mkdtempSync(join(tmpdir(), 'egress-'));
-    const configPath = join(dir, 'providers.yaml');
-    writeFileSync(configPath, yaml);
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule.forRoot({ configPath, keyProvider: new EnvKeyProvider(env) })],
-    }).compile();
-    const nest = moduleRef.createNestApplication<NestExpressApplication>({
-      bodyParser: false,
-      logger: false,
-    });
-    configureApp(nest);
-    await nest.init();
-    return nest;
-  }
-
   beforeAll(async () => {
-    mock = createMockProvider();
-    await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', resolve));
-    mockBase = `http://127.0.0.1:${(mock.address() as AddressInfo).port}`;
+    mock = await startMock();
+    mockBase = mock.base;
 
     app = await createApp(
       `${CALLERS}
 providers:
   sms:
     upstream: ${mockBase}/base
+    allowPrivateNetwork: true
     auth: { type: header, name: x-api-key, key: { env: SMS_KEY } }
     allowedCallers: [billing]
     allowedPaths: ["/**"]
   llm:
     upstream: ${mockBase}
+    allowPrivateNetwork: true
     auth: { type: header, name: authorization, prefix: "Bearer ", key: { env: LLM_KEY } }
     timeoutMs: 300
     allowedCallers: [billing, reports]
     allowedPaths: ["/**"]
   down:
     upstream: http://127.0.0.1:1
+    allowPrivateNetwork: true
     auth: { type: header, name: x-api-key, key: { env: SMS_KEY } }
     allowedCallers: [billing]
     allowedPaths: ["/**"]
   narrow:
     upstream: ${mockBase}
+    allowPrivateNetwork: true
     auth: { type: header, name: x-api-key, key: { env: SMS_KEY } }
     allowedCallers: [billing]
     allowedPaths: ["/v1/messages", "/v1/items/*", "/v1/files/**"]
 `,
-      { SMS_KEY: 'sms-secret', LLM_KEY: 'llm-secret' },
+      { env: { SMS_KEY: 'sms-secret', LLM_KEY: 'llm-secret' } },
     );
   });
 
   afterAll(async () => {
     await app?.close();
-    await new Promise((resolve) => mock.close(resolve));
+    await mock?.close();
   });
 
   /** No credentials at all. */
@@ -156,6 +125,12 @@ providers:
     expect(arrivals[arrivals.length - 1] - arrivals[0]).toBeGreaterThanOrEqual(50);
   });
 
+  it('strips an x-egress-error header a provider sends on its own response', async () => {
+    const res = await http().get('/llm/forged-error').expect(200);
+    expect(res.body).toEqual({ ok: true });
+    expect(res.headers['x-egress-error']).toBeUndefined();
+  });
+
   it('returns 404 unknown_provider for a provider not in the registry', async () => {
     const res = await http().get('/nope/v1').expect(404);
     expect(res.headers['x-egress-error']).toBe('unknown_provider');
@@ -194,11 +169,12 @@ providers:
 providers:
   sms:
     upstream: ${mockBase}
+    allowPrivateNetwork: true
     auth: { type: header, name: x-api-key, key: { env: SMS_KEY } }
     allowedCallers: [billing]
     allowedPaths: ["/**"]
 `;
-    await expect(createApp(yaml, {})).rejects.toThrow(/env SMS_KEY is not set/);
+    await expect(createApp(yaml, { env: {} })).rejects.toThrow(/env SMS_KEY is not set/);
   });
 
   it('refuses to start when allowedCallers names an undefined caller', async () => {
@@ -206,11 +182,12 @@ providers:
 providers:
   sms:
     upstream: ${mockBase}
+    allowPrivateNetwork: true
     auth: { type: header, name: x-api-key, key: { env: SMS_KEY } }
     allowedCallers: [billing, ghost]
     allowedPaths: ["/**"]
 `;
-    await expect(createApp(yaml, { SMS_KEY: 'k' })).rejects.toThrow(
+    await expect(createApp(yaml, { env: { SMS_KEY: 'k' } })).rejects.toThrow(
       /providers\.sms\.allowedCallers\[1\]: "ghost" is not defined under callers/,
     );
   });

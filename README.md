@@ -2,7 +2,7 @@
 
 An egress credential gateway in NestJS. Backend services call third-party APIs through it and never hold the provider keys: the gateway adds the key on the way out, so rotating a key touches one service instead of every caller.
 
-Status: work in progress toward v0.1 (core proxy and caller auth done; audit logging, security hardening and release still to come).
+Status: work in progress toward v0.1 (core proxy, caller auth, security hardening and audit logging done; release still to come). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
 
 ```
 Backend service --(gateway token)--> egress gateway --(provider key)--> https://api.provider.com
@@ -24,6 +24,9 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 - A call to `/<provider>/<path>` goes to `<upstream>/<path>` with the same method, query and body, plus the provider's auth header. The caller's `Authorization`, `Proxy-Authorization`, `Cookie` and `x-egress-token` headers are removed first, so the gateway token never reaches a provider.
 - Keys come from a `KeyProvider`. v0.1 reads environment variables; other stores can plug in behind the same interface.
 - The gateway refuses to start if the registry is invalid or a key is missing, and names only the env var, never its value.
+- Upstream addresses are checked when each connection is made, so neither the config nor DNS can point the gateway at internal services or cloud metadata ([upstream address guard](#upstream-address-guard-ssrf)).
+- A circuit breaker per provider stops sending calls to a provider that keeps failing ([circuit breaker](#circuit-breaker)). Nothing is ever retried.
+- Every proxied request writes one JSON line to stdout ([audit log](#audit-log)) and carries an `x-request-id`.
 - Responses from the provider pass through unchanged, including streams (SSE). Errors made by the gateway itself carry an `x-egress-error` header:
 
 | Status | `x-egress-error` | Meaning |
@@ -34,10 +37,12 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 | 403 | `caller_not_allowed` | the caller is not in the provider's `allowedCallers` |
 | 403 | `path_not_allowed` | the path matches none of the provider's `allowedPaths` |
 | 503 | `key_unavailable` | the key could not be read |
+| 503 | `upstream_circuit_open` | the provider's circuit breaker is open; the provider was not contacted |
+| 502 | `upstream_blocked` | the upstream resolved to an address the guard blocks |
 | 504 | `upstream_timeout` | the provider went quiet longer than `timeoutMs` (idle timeout) |
 | 502 | `upstream_unreachable` | the provider could not be reached |
 
-Rows are in the order the checks run; the last three come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist.
+Rows are in the order the checks run; the last four come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist. Every response, including these errors, carries an `x-request-id` header.
 
 ## Registry
 
@@ -53,6 +58,9 @@ providers:
     upstream: https://api.sms-provider.example/v1
     auth: { type: header, name: x-api-key, key: { env: SMS_API_KEY } }
     timeoutMs: 30000          # optional, default 30000
+    allowPrivateNetwork: false   # optional, default false; see the address guard below
+    circuitBreaker:           # optional; any field left out keeps its default
+      volumeThreshold: 10
     allowedCallers: [notification-service]
     allowedPaths: ["/messages", "/status/*"]
   llm:
@@ -93,6 +101,61 @@ Patterns are matched against the path after the provider name, without the query
 
 Paths are compared as received, still percent-encoded, so `/%6Dessages` does not match the literal `/messages`. Encoding can only turn an allow into a deny.
 
+### Upstream address guard (SSRF)
+
+Each provider has its own connection agent whose DNS lookup checks every address the upstream host resolves to, on every new connection. If any address is blocked, the call fails with 502 `upstream_blocked`, and the log names the provider and the reason (for example `resolved to a link-local address`), never the URL. Checking at connect time, not once at startup, means DNS rebinding cannot swap in a blocked address later.
+
+- By default only public (unicast) addresses are allowed.
+- `allowPrivateNetwork: true` on a provider also allows private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), unique local (`fc00::/7`), loopback (`127.0.0.0/8`, `::1`) and carrier-grade NAT (`100.64.0.0/10`) addresses. Use it only for providers that really live on your network; the docker compose demo needs it because its mock runs on a private Docker network.
+- Always blocked, even with `allowPrivateNetwork`: link-local (`169.254.0.0/16`, `fe80::/10`, which hold the cloud metadata services `169.254.169.254` and `169.254.170.2`), `fd00:ec2::254` (AWS IPv6 metadata), unspecified (`0.0.0.0/8`, `::`), multicast, broadcast, reserved and other special-purpose ranges such as NAT64 and 6to4.
+- IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) get the IPv4 rules.
+- Node does not look up IP literals, so an upstream written as an IP address is checked when the registry loads: a blocked one stops the gateway from starting.
+
+### Circuit breaker
+
+Each provider has its own breaker ([opossum](https://github.com/nodeshift/opossum)). It only observes calls: the provider's response, 5xx included, still reaches the caller unchanged, and no call is ever retried.
+
+- Network errors, idle timeouts, blocked addresses and 5xx responses count as failures. 4xx responses count as successes, and a caller that disconnects before the provider answers does not count against the provider.
+- Once at least `volumeThreshold` calls fall in the rolling window of `rollingCountTimeoutMs` and more than `errorThresholdPercentage` percent of them failed, the breaker opens. While it is open, calls get 503 `upstream_circuit_open` without contacting the provider.
+- After `resetTimeoutMs` the breaker lets one trial call through: success closes it, failure opens it again.
+- Opening, half-opening and closing are logged with the provider name.
+
+| Field | Default | Allowed |
+|---|---|---|
+| `errorThresholdPercentage` | 50 | 1 to 99 (opens when the failure rate is above it) |
+| `volumeThreshold` | 5 | 1 to 10000 |
+| `rollingCountTimeoutMs` | 10000 | 1000 to 600000 |
+| `resetTimeoutMs` | 30000 | 1000 to 3600000 |
+
+Unknown keys under `circuitBreaker` stop the gateway from starting, like anywhere else in the registry.
+
+## Audit log
+
+Every proxied request (everything except `GET /healthz`) writes one JSON line to stdout when its response finishes, or when the connection closes first:
+
+```json
+{"ts":"2026-12-05T10:00:00.000Z","requestId":"3b8f0c1e-6a52-4d4e-9f43-0f6c2c1d9a7e","caller":"notification-service","provider":"sms","method":"POST","path":"/sms/messages","status":200,"durationMs":184,"egressError":null,"aborted":false}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts` | when the request arrived (ISO 8601) |
+| `requestId` | the request id (below) |
+| `caller` | the authenticated caller's name, or `null` before authentication succeeded |
+| `provider` | the registry provider's name, or `null` when the path named no known provider |
+| `method` | the HTTP method |
+| `path` | the request path without the query string, cut to 512 characters |
+| `status` | the status sent, or `null` when the client left before any response |
+| `durationMs` | time from arrival to the end of the response |
+| `egressError` | the `x-egress-error` code the gateway set, or `null` (a provider's own error is `null` here, with its status in `status`) |
+| `aborted` | `true` when the response closed before it finished (client gone, or a stream cut) |
+
+The line never holds tokens, keys, header values, query strings or bodies.
+
+### Request id
+
+A caller may send `x-request-id`. If it is 1 to 128 characters of `A-Z a-z 0-9 . _ -`, the gateway keeps it; otherwise (or when it is missing) the gateway makes a new UUID. The id goes to the provider as `x-request-id`, replacing whatever the caller sent, comes back on the response (gateway errors included, and in place of any `x-request-id` the provider returns), and is the `requestId` in the audit line.
+
 ## Development
 
 ```bash
@@ -103,9 +166,13 @@ npm run lint
 npm run token:new   # new caller token and its hash
 ```
 
+## Security
+
+See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
+
 ## Not in v0.1
 
-Request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
+Retries, request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
 
 ## License
 

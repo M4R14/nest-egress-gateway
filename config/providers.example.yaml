@@ -12,6 +12,10 @@ callers:
 providers:
   mock:
     upstream: http://mock-provider:4010
+    # Demo only: inside docker compose, "mock-provider" resolves to a private
+    # Docker network address (172.16.0.0/12 or similar), which the SSRF guard
+    # blocks by default. Real third-party APIs are public: leave this out.
+    allowPrivateNetwork: true
     auth:
       type: header
       name: x-api-key
@@ -25,5 +29,6 @@ providers:
   #   upstream: https://api.openai.com
   #   auth: { type: header, name: Authorization, prefix: "Bearer ", key: { env: OPENAI_API_KEY } }
   #   timeoutMs: 120000   # idle timeout on the upstream socket
+  #   circuitBreaker: { volumeThreshold: 10, resetTimeoutMs: 60000 }   # optional overrides
   #   allowedCallers: [demo-service]
   #   allowedPaths: ["/v1/chat/completions", "/v1/models", "/v1/models/*"]
