@@ -7,6 +7,8 @@ services:
   gateway:
     build: .
     ports: ["4100:4100"]
+    # Longer than the gateway's shutdown grace period (25 s by default), so docker does not kill it first.
+    stop_grace_period: 30s
     environment:
       MOCK_API_KEY: demo-key-not-secret
     volumes:

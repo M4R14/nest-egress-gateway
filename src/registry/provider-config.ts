@@ -60,11 +60,14 @@ export interface ProviderConfig {
   circuitBreaker: CircuitBreakerSettings;
 }
 
-/** A calling service. Only the hash of its token is stored, never the token. */
+/** A calling service. Only the hashes of its tokens are stored, never a token. */
 export interface CallerConfig {
   name: string;
-  /** SHA-256 of the token, 64 lowercase hex chars. */
-  tokenSha256: string;
+  /**
+   * SHA-256 of each active token, 64 lowercase hex chars. One entry normally;
+   * two while the caller's token is being rotated.
+   */
+  tokenSha256: readonly string[];
   /** Set only when the caller overrides `defaults.rateLimit`. */
   rateLimit?: RateLimitSettings;
 }

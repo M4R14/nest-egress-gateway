@@ -1,5 +1,5 @@
 import type { Agent, IncomingMessage, ServerResponse } from 'node:http';
-import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import {
   createProxyMiddleware,
   debugProxyErrorsPlugin,
@@ -56,10 +56,11 @@ interface Upstream {
  * the circuit breaker and the reverse proxy of each one. The upstream never
  * comes from the request. It is an injectable service, not part of the
  * middleware, because Nest runs lifecycle hooks on providers only, and the
- * agents and breakers hold sockets and timers to release on shutdown.
+ * agents and breakers hold sockets and timers to release on shutdown (after
+ * ShutdownService has let in-flight requests finish).
  */
 @Injectable()
-export class UpstreamService implements OnModuleDestroy {
+export class UpstreamService implements OnApplicationShutdown {
   private readonly logger = new Logger('Upstream');
   private readonly upstreams = new Map<string, Upstream>();
   /** Keyed by request so the key never sits on the request object itself. */
@@ -124,7 +125,11 @@ export class UpstreamService implements OnModuleDestroy {
     return 'forwarded';
   }
 
-  onModuleDestroy(): void {
+  /**
+   * Not onModuleDestroy: Nest runs that first, and ShutdownService waits for
+   * in-flight requests there. Agents are destroyed only after it is done.
+   */
+  onApplicationShutdown(): void {
     for (const { agent, breaker } of this.upstreams.values()) {
       breaker.shutdown();
       agent.destroy();

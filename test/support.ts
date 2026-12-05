@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { LoggerService } from '@nestjs/common';
+import type { LoggerService, Provider } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { AppModule } from '../src/app.module';
@@ -12,6 +12,7 @@ import { configureApp } from '../src/app.setup';
 import { type AuditEntry, AuditLogger } from '../src/audit/audit-logger';
 import { EnvKeyProvider } from '../src/keys/env-key-provider';
 import type { KeyProvider } from '../src/keys/key-provider';
+import type { ShutdownOptions } from '../src/shutdown/shutdown.options';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createMockProvider } = require('../mock-provider/server.js') as {
@@ -66,6 +67,10 @@ export interface AppSetup {
   auditLogger?: AuditLogger;
   /** Defaults to no Nest logging at all. Nest's logger is global: the last app created wins. */
   logger?: LoggerService | false;
+  /** Shutdown timings; tests pass small numbers. Defaults to no delay and the 25 s grace. */
+  shutdown?: Partial<ShutdownOptions>;
+  /** Extra providers in the root test module, for example one that records lifecycle hooks. */
+  providers?: Provider[];
 }
 
 export async function createApp(yaml: string, setup: AppSetup = {}) {
@@ -79,8 +84,10 @@ export async function createApp(yaml: string, setup: AppSetup = {}) {
         configPath,
         keyProvider: setup.keyProvider ?? new EnvKeyProvider(setup.env ?? {}),
         auditLogger: setup.auditLogger ?? captureAudit().logger,
+        shutdown: setup.shutdown,
       }),
     ],
+    providers: setup.providers ?? [],
   });
   if (logger) builder.setLogger(logger);
   const moduleRef = await builder.compile();

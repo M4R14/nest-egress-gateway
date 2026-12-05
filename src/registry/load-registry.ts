@@ -77,16 +77,21 @@ function parseCallers(raw: Record<string, unknown>, problems: string[]): Map<str
     problems.push(...nameProblems('callers', name));
     const dto = validateEntry(CallerConfigDto, value, `callers.${name}`, problems);
     if (!dto) continue;
-    // Same hash means same token: the gateway could not tell the two callers apart.
-    const other = nameByHash.get(dto.tokenSha256);
-    if (other !== undefined) {
-      problems.push(`callers.${name}.tokenSha256: same token hash as caller "${other}"`);
-      continue;
-    }
-    nameByHash.set(dto.tokenSha256, name);
+    // Same hash means same token: the gateway could not tell the callers apart.
+    // Checked for every hash, so an overlap also cannot hide in a second entry.
+    let clash = false;
+    dto.tokenSha256.forEach((hash, i) => {
+      const other = nameByHash.get(hash);
+      if (other === undefined) return;
+      clash = true;
+      const where = dto.tokenSha256.length > 1 ? `tokenSha256[${i}]` : 'tokenSha256';
+      problems.push(`callers.${name}.${where}: same token hash as caller "${other}"`);
+    });
+    if (clash) continue;
+    for (const hash of dto.tokenSha256) nameByHash.set(hash, name);
     callers.set(name, {
       name,
-      tokenSha256: dto.tokenSha256,
+      tokenSha256: [...dto.tokenSha256],
       ...(dto.rateLimit && { rateLimit: toRateLimit(dto.rateLimit) }),
     });
   }

@@ -4,6 +4,7 @@
 # Calling services. Each one sends its token as "Authorization: Bearer <token>"
 # or "x-egress-token: <token>"; only the SHA-256 of the token is stored here.
 # Make a new token with: npm run token:new
+# While a token is rotated, list the old and the new hash: tokenSha256: ["<old>", "<new>"]
 #
 # Optional request budget per caller; the built-in default is 600 per 60 seconds.
 # defaults:

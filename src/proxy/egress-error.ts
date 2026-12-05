@@ -6,6 +6,7 @@ import type { ServerResponse } from 'node:http';
  * provider, which pass through unchanged.
  */
 export type EgressErrorCode =
+  | 'shutting_down'
   | 'unauthenticated'
   | 'rate_limited'
   | 'caller_not_allowed'

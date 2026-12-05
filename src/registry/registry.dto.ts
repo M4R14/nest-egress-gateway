@@ -1,6 +1,7 @@
 import 'reflect-metadata';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayNotEmpty,
   ArrayUnique,
   Equals,
@@ -30,6 +31,9 @@ export const RESERVED_PROVIDER_NAMES: ReadonlySet<string> = new Set(['healthz'])
 export const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export const TOKEN_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Several hashes exist only so an old and a new token can overlap during rotation. */
+export const MAX_TOKEN_HASHES = 5;
 
 /**
  * Headers the gateway must never let a config overwrite: they control
@@ -228,11 +232,25 @@ export class DefaultsDto {
 }
 
 export class CallerConfigDto {
-  @IsString()
+  /**
+   * One hash string, or a list of up to 5 while a token is being rotated.
+   * A single string is turned into a one-item list so the rest of the code
+   * only sees a list. Anything else is left alone for the checks below.
+   */
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? [value] : value))
+  @IsArray({
+    message: `must be the SHA-256 of the token as 64 lowercase hex chars, or a list of 1 to ${MAX_TOKEN_HASHES} of them`,
+  })
+  @ArrayNotEmpty({ message: 'at least one token hash is required' })
+  @ArrayMaxSize(MAX_TOKEN_HASHES, {
+    message: `at most ${MAX_TOKEN_HASHES} token hashes per caller`,
+  })
+  @ArrayUnique({ message: 'must not contain duplicates' })
   @Matches(TOKEN_SHA256_PATTERN, {
+    each: true,
     message: 'must be the SHA-256 of the token as 64 lowercase hex chars',
   })
-  tokenSha256!: string;
+  tokenSha256!: string[];
 
   @ValidateIf((_, value) => value !== undefined)
   @IsDefined()

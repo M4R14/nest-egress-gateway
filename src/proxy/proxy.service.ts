@@ -6,6 +6,7 @@ import { KeyService } from '../keys/key.service';
 import { AccessPolicyService } from '../policy/access-policy.service';
 import { RateLimitService } from '../rate-limit/rate-limit.service';
 import { RegistryService } from '../registry/registry.service';
+import { ShutdownService } from '../shutdown/shutdown.service';
 import { UpstreamService } from '../upstream/upstream.service';
 import { type EgressErrorCode, sendEgressError } from './egress-error';
 import { splitPath } from './split-path';
@@ -17,7 +18,8 @@ export type ProxyRequest = IncomingMessage & { originalUrl?: string };
  * provider's key. This service only orchestrates; each step lives in its
  * own service.
  *
- * Checks run in this order: caller token (401), rate limit (429), path shape (400/404),
+ * Checks run in this order: shutting down (503), caller token (401), rate limit (429),
+ * path shape (400/404),
  * provider exists (404), caller allowed (403), path allowed (403), key (503),
  * circuit breaker (503), then the call itself: blocked address (502),
  * timeout (504), unreachable (502).
@@ -34,6 +36,7 @@ export class ProxyService {
     private readonly policy: AccessPolicyService,
     private readonly keys: KeyService,
     private readonly upstream: UpstreamService,
+    private readonly shutdown: ShutdownService,
   ) {}
 
   async handle(req: ProxyRequest, res: ServerResponse): Promise<void> {
@@ -45,6 +48,17 @@ export class ProxyService {
       message: string,
       extraHeaders?: Record<string, string>,
     ) => this.fail(record, res, status, code, message, extraHeaders);
+
+    // 1b. A gateway that is shutting down takes no new work: the caller should
+    // retry on another instance, and the connection is closed so it must.
+    // The count starts in the same tick as this check (see ShutdownService.track).
+    if (this.shutdown.refusing) {
+      fail(503, 'shutting_down', 'gateway is shutting down; retry on another instance', {
+        connection: 'close',
+      });
+      return;
+    }
+    this.shutdown.track(res);
 
     // 2. Before anything else, so a client without a token learns nothing,
     // not even which providers exist.

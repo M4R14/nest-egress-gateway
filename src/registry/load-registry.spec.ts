@@ -7,6 +7,9 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 const BILLING_HASH = sha256('egt_billing');
 const REPORTS_HASH = sha256('egt_reports');
 
+/** n distinct, valid hashes, each quoted for YAML. */
+const manyHashes = (n: number) => Array.from({ length: n }, (_, i) => `"${sha256(`many-${i}`)}"`);
+
 const valid = `
 callers:
   billing:
@@ -60,13 +63,40 @@ describe('parseRegistry', () => {
   it('loads callers and allowlists', () => {
     const { callers, providers } = parseRegistry(valid);
     expect([...callers.values()]).toEqual([
-      { name: 'billing', tokenSha256: BILLING_HASH },
-      { name: 'reports', tokenSha256: REPORTS_HASH },
+      { name: 'billing', tokenSha256: [BILLING_HASH] },
+      { name: 'reports', tokenSha256: [REPORTS_HASH] },
     ]);
     expect([...providers.get('sms')!.allowedCallers]).toEqual(['billing']);
     expect(providers.get('sms')!.allowedPaths).toEqual(['/messages', '/status/*']);
     expect([...providers.get('llm')!.allowedCallers]).toEqual(['billing', 'reports']);
     expect(providers.get('llm')!.allowedPaths).toEqual(['/**']);
+  });
+
+  describe('tokenSha256', () => {
+    it('accepts one hash as a string and keeps it as a one-item list', () => {
+      expect(parseRegistry(valid).callers.get('billing')!.tokenSha256).toEqual([BILLING_HASH]);
+    });
+
+    it('accepts a list of hashes in the written order', () => {
+      const [first, second] = [sha256('egt_old'), sha256('egt_new')];
+      const yaml = valid.replace(`"${REPORTS_HASH}"`, `["${first}", "${second}"]`);
+      expect(parseRegistry(yaml).callers.get('reports')!.tokenSha256).toEqual([first, second]);
+    });
+
+    it('accepts a list of exactly 5', () => {
+      const yaml = valid.replace(`"${REPORTS_HASH}"`, `[${manyHashes(5).join(', ')}]`);
+      expect(parseRegistry(yaml).callers.get('reports')!.tokenSha256).toHaveLength(5);
+    });
+
+    it('accepts a one-item list', () => {
+      const yaml = valid.replace(`"${REPORTS_HASH}"`, `["${REPORTS_HASH}"]`);
+      expect(parseRegistry(yaml).callers.get('reports')!.tokenSha256).toEqual([REPORTS_HASH]);
+    });
+
+    it('lists every hash problem of a caller in one error', () => {
+      const yaml = valid.replace(`"${REPORTS_HASH}"`, `[${manyHashes(5).join(', ')}, "bad"]`);
+      rejects(yaml, /at most 5 token hashes/, /must be the SHA-256/);
+    });
   });
 
   describe('rateLimit', () => {
@@ -226,6 +256,51 @@ describe('parseRegistry', () => {
         'hash as a number',
         valid.replace(`"${REPORTS_HASH}"`, '12345'),
         /callers\.reports\.tokenSha256/,
+      ],
+      [
+        'an empty hash list',
+        valid.replace(`"${REPORTS_HASH}"`, '[]'),
+        /callers\.reports\.tokenSha256: at least one token hash is required/,
+      ],
+      [
+        'more than 5 hashes',
+        valid.replace(`"${REPORTS_HASH}"`, `[${manyHashes(6).join(', ')}]`),
+        /callers\.reports\.tokenSha256: at most 5 token hashes per caller/,
+      ],
+      [
+        'a bad hash in a list',
+        valid.replace(`"${REPORTS_HASH}"`, `["${REPORTS_HASH}", "egt_raw_token"]`),
+        /callers\.reports\.tokenSha256: must be the SHA-256/,
+      ],
+      [
+        'an upper-case hash in a list',
+        valid.replace(`"${REPORTS_HASH}"`, `["${REPORTS_HASH}", "${sha256('x').toUpperCase()}"]`),
+        /callers\.reports\.tokenSha256: must be the SHA-256/,
+      ],
+      [
+        'a number in a hash list',
+        valid.replace(`"${REPORTS_HASH}"`, `["${REPORTS_HASH}", 12345]`),
+        /callers\.reports\.tokenSha256: must be the SHA-256/,
+      ],
+      [
+        'hashes as a mapping',
+        valid.replace(`"${REPORTS_HASH}"`, '{ a: 1 }'),
+        /callers\.reports\.tokenSha256: must be the SHA-256 .* or a list of 1 to 5/,
+      ],
+      [
+        'the same hash twice in one list',
+        valid.replace(`"${REPORTS_HASH}"`, `["${REPORTS_HASH}", "${REPORTS_HASH}"]`),
+        /callers\.reports\.tokenSha256: must not contain duplicates/,
+      ],
+      [
+        'a hash of another caller inside a list',
+        valid.replace(`"${REPORTS_HASH}"`, `["${sha256('new')}", "${BILLING_HASH}"]`),
+        /callers\.reports\.tokenSha256\[1\]: same token hash as caller "billing"/,
+      ],
+      [
+        'a hash of another caller, listed first',
+        valid.replace(`"${BILLING_HASH}"`, `["${sha256('old')}", "${REPORTS_HASH}"]`),
+        /callers\.reports\.tokenSha256: same token hash as caller "billing"/,
       ],
       [
         'duplicate hash',

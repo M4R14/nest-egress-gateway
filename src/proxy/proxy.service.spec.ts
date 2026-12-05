@@ -7,6 +7,7 @@ import type { AccessDecision } from '../policy/access-policy.service';
 import type { RateLimitDecision, RateLimitService } from '../rate-limit/rate-limit.service';
 import { DEFAULT_CIRCUIT_BREAKER, type ProviderConfig } from '../registry/provider-config';
 import type { RegistryService } from '../registry/registry.service';
+import type { ShutdownService } from '../shutdown/shutdown.service';
 import type { ForwardResult, UpstreamService } from '../upstream/upstream.service';
 import { type ProxyRequest, ProxyService } from './proxy.service';
 
@@ -36,6 +37,7 @@ function setup(
     decision?: AccessDecision;
     key?: () => Promise<string>;
     forward?: ForwardResult;
+    refusing?: boolean;
   } = {},
 ) {
   const calls: string[] = [];
@@ -90,6 +92,11 @@ function setup(
     }),
   };
 
+  const shutdown = {
+    refusing: overrides.refusing ?? false,
+    track: jest.fn(),
+  };
+
   const service = new ProxyService(
     audit as unknown as AuditService,
     auth as unknown as CallerAuthService,
@@ -98,6 +105,7 @@ function setup(
     policy,
     keys as unknown as KeyService,
     upstream as unknown as UpstreamService,
+    shutdown as unknown as ShutdownService,
   );
 
   const sent: Sent[] = [];
@@ -120,7 +128,7 @@ function setup(
     calls,
     sent,
     record,
-    mocks: { audit, auth, rateLimit, registry, policy, keys, upstream },
+    mocks: { audit, auth, rateLimit, registry, policy, keys, upstream, shutdown },
   };
 }
 
@@ -145,6 +153,8 @@ describe('ProxyService pipeline', () => {
       'forward',
     ]);
     expect(t.sent).toHaveLength(0);
+    // Counted as in flight from the start, so shutdown waits for it.
+    expect(t.mocks.shutdown.track).toHaveBeenCalledTimes(1);
     expect(t.record).toMatchObject({ caller: 'billing', provider: 'sms', egressError: null });
     expect(t.mocks.registry.findProvider).toHaveBeenCalledWith('sms');
     expect(t.mocks.policy.check).toHaveBeenCalledWith(
@@ -159,6 +169,22 @@ describe('ProxyService pipeline', () => {
       expect.anything(),
       expect.objectContaining({ provider, key: 'sms-secret', requestId: 'req-1' }),
     );
+  });
+
+  it('refuses with 503 shutting_down before authentication while shutting down', async () => {
+    const t = setup({ refusing: true });
+    await t.run().done;
+
+    // Nothing else runs, and the refused request is not counted as in flight.
+    expect(t.calls).toEqual(['audit.start']);
+    expect(t.mocks.shutdown.track).not.toHaveBeenCalled();
+    expect(t.sent[0].status).toBe(503);
+    expect(t.sent[0].headers).toMatchObject({
+      connection: 'close',
+      'x-egress-error': 'shutting_down',
+    });
+    expect(t.sent[0].body.error.code).toBe('shutting_down');
+    expect(t.record).toMatchObject({ caller: null, provider: null, egressError: 'shutting_down' });
   });
 
   it('stops at authentication: 401 with www-authenticate, no registry lookup', async () => {

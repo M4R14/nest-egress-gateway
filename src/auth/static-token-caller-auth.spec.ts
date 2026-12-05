@@ -6,8 +6,8 @@ import { presentedToken, StaticTokenCallerAuth } from './static-token-caller-aut
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 const callers = new Map<string, CallerConfig>([
-  ['billing', { name: 'billing', tokenSha256: sha256('egt_billing') }],
-  ['reports', { name: 'reports', tokenSha256: sha256('egt_reports') }],
+  ['billing', { name: 'billing', tokenSha256: [sha256('egt_billing')] }],
+  ['reports', { name: 'reports', tokenSha256: [sha256('egt_reports')] }],
 ]);
 
 describe('StaticTokenCallerAuth', () => {
@@ -64,6 +64,41 @@ describe('StaticTokenCallerAuth', () => {
     expect(auth.authenticate({ authorization: 'Bearer egt_billing' })).toEqual({
       name: 'billing',
     });
+  });
+});
+
+describe('StaticTokenCallerAuth with several hashes per caller', () => {
+  const rotating = new StaticTokenCallerAuth(
+    new Map<string, CallerConfig>([
+      [
+        'billing',
+        { name: 'billing', tokenSha256: [sha256('egt_billing_old'), sha256('egt_billing_new')] },
+      ],
+      ['reports', { name: 'reports', tokenSha256: [sha256('egt_reports')] }],
+    ]),
+  );
+  const who = (token: string) => rotating.authenticate({ authorization: `Bearer ${token}` })?.name;
+
+  it('accepts every token of a caller as that caller', () => {
+    expect(who('egt_billing_old')).toBe('billing');
+    expect(who('egt_billing_new')).toBe('billing');
+    expect(who('egt_reports')).toBe('reports');
+  });
+
+  it('still refuses an unknown token', () => {
+    expect(who('egt_billing_older')).toBeUndefined();
+  });
+
+  it('compares every stored hash, with no early exit', () => {
+    // Without an early exit, a hit on the first hash costs as many comparisons as a miss.
+    const crypto = jest.requireActual<typeof import('node:crypto')>('node:crypto');
+    const spy = jest.spyOn(crypto, 'timingSafeEqual');
+    try {
+      who('egt_billing_old');
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

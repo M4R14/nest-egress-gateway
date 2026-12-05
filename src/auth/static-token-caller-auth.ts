@@ -22,15 +22,19 @@ export function presentedToken(headers: IncomingHttpHeaders): string | undefined
   return bearer ?? fromHeader;
 }
 
-/** Static token per calling service; the registry holds only SHA-256 hashes. */
+/**
+ * Static tokens per calling service; the registry holds only SHA-256 hashes.
+ * A caller may have several active hashes, so an old and a new token work
+ * side by side while a token is rotated.
+ */
 export class StaticTokenCallerAuth implements CallerAuth {
+  /** One entry per hash, so a caller with two active tokens appears twice. */
   private readonly callers: readonly { caller: Caller; hash: Buffer }[];
 
   constructor(callers: ReadonlyMap<string, CallerConfig>) {
-    this.callers = [...callers.values()].map((c) => ({
-      caller: { name: c.name },
-      hash: Buffer.from(c.tokenSha256, 'hex'),
-    }));
+    this.callers = [...callers.values()].flatMap((c) =>
+      c.tokenSha256.map((hash) => ({ caller: { name: c.name }, hash: Buffer.from(hash, 'hex') })),
+    );
   }
 
   authenticate(headers: IncomingHttpHeaders): Caller | undefined {
@@ -40,7 +44,7 @@ export class StaticTokenCallerAuth implements CallerAuth {
     // A Map keyed by hash would also be safe, since timing on the hash of a
     // high-entropy token reveals nothing usable. Comparing every entry in
     // constant time, without an early exit, is just as cheap for a handful
-    // of callers and needs no argument. Both sides are 32-byte digests, so
+    // of hashes (at most 5 per caller) and needs no argument. Both sides are 32-byte digests, so
     // timingSafeEqual never throws on a length mismatch.
     let found: Caller | undefined;
     for (const { caller, hash } of this.callers) {

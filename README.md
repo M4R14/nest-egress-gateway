@@ -2,7 +2,7 @@
 
 An egress credential gateway in NestJS. Backend services call third-party APIs through it and never hold the provider keys: the gateway adds the key on the way out, so rotating a key touches one service instead of every caller.
 
-Status: work in progress toward v0.1 (core proxy, caller auth, security hardening and audit logging done; release still to come). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
+Status: work in progress toward v0.1 (core proxy, caller auth, security hardening, audit logging, graceful shutdown and token rotation done; release still to come). See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
 
 ```
 Backend service --(gateway token)--> egress gateway --(provider key)--> https://api.provider.com
@@ -28,10 +28,12 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 - Each caller has a request budget (600 per 60 seconds unless configured), so one noisy caller cannot use up a provider for the others ([rate limit](#rate-limit)).
 - A circuit breaker per provider stops sending calls to a provider that keeps failing ([circuit breaker](#circuit-breaker)). Nothing is ever retried.
 - Every proxied request writes one JSON line to stdout ([audit log](#audit-log)) and carries an `x-request-id`.
+- On SIGTERM or SIGINT the gateway drains: it lets running requests finish before it closes, so a rolling restart drops none ([graceful shutdown](#graceful-shutdown)).
 - Responses from the provider pass through unchanged, including streams (SSE). Errors made by the gateway itself carry an `x-egress-error` header:
 
 | Status | `x-egress-error` | Meaning |
 |---|---|---|
+| 503 | `shutting_down` | the gateway is shutting down and takes no new requests; retry on another instance (sent with `connection: close`) |
 | 401 | `unauthenticated` | no gateway token, an unknown token, or two different tokens |
 | 429 | `rate_limited` | the caller used up its request budget; a `Retry-After` header says how many seconds to wait |
 | 400 | `invalid_path` | dot segments or encoded slashes in the path |
@@ -44,7 +46,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 | 504 | `upstream_timeout` | the provider went quiet longer than `timeoutMs` (idle timeout) |
 | 502 | `upstream_unreachable` | the provider could not be reached |
 
-Rows are in the order the checks run; the last four come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist. The rate limit comes right after it, before any path or provider check, so a refused request never reaches a provider or its circuit breaker. Every response, including these errors, carries an `x-request-id` header.
+Rows are in the order the checks run; the last four come from the call to the provider. `shutting_down` comes first: once shutdown has started, every request is refused the same way, before the token is looked at, and it tells a caller nothing but that this instance is leaving. After that the token is checked first, so a client without a valid token cannot find out which providers exist. The rate limit comes right after it, before any path or provider check, so a refused request never reaches a provider or its circuit breaker. Every response, including these errors, carries an `x-request-id` header.
 
 ## Why not X?
 
@@ -77,7 +79,7 @@ callers:
   notification-service:
     tokenSha256: "<64 lowercase hex chars>"
   assistant-service:
-    tokenSha256: "<64 lowercase hex chars>"
+    tokenSha256: ["<old token hash>", "<new token hash>"]   # a list while the token is rotated; see Rotating keys and tokens
     rateLimit: { points: 60, durationSeconds: 60 }   # optional; overrides defaults.rateLimit
 
 providers:
@@ -97,11 +99,11 @@ providers:
     allowedPaths: ["/**"]     # every path, written out on purpose
 ```
 
-The gateway refuses to start, listing every problem, if `callers` is missing or empty, a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, two callers share a hash, a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, or has a pattern outside the grammar below.
+The gateway refuses to start, listing every problem, if `callers` is missing or empty, a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, a caller's hash list is empty or longer than 5, the same hash is listed twice (in one caller or in two), a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, or has a pattern outside the grammar below.
 
 ### Callers and tokens
 
-Each calling service gets one static token. Create one with:
+Each calling service gets a static token. Create one with:
 
 ```bash
 npm run token:new
@@ -114,7 +116,9 @@ The token is `egt_` plus 32 random bytes in base64url; the registry holds only i
 - `Authorization: Bearer <token>`
 - `x-egress-token: <token>`, for clients whose `Authorization` header is already taken, for example an SDK that puts its `apiKey` setting somewhere else
 
-An `Authorization` header that is not `Bearer <token>` is ignored, so it can sit next to `x-egress-token`. If both headers carry a token and they differ, the request is refused. To rotate a token, add the new hash as a second caller, move the service over, then remove the old entry.
+An `Authorization` header that is not `Bearer <token>` is ignored, so it can sit next to `x-egress-token`. If both headers carry a token and they differ, the request is refused.
+
+`tokenSha256` is one hash string, or a list of 1 to 5 hashes. Every listed token is accepted and counts as the same caller (one name in the audit log, one rate limit budget). The list exists for rotation, so an old and a new token can work side by side: see [Rotating keys and tokens](#rotating-keys-and-tokens). A hash can belong to one caller only.
 
 ### allowedPaths
 
@@ -170,6 +174,27 @@ Each provider has its own breaker ([opossum](https://github.com/nodeshift/opossu
 
 Unknown keys under `circuitBreaker` stop the gateway from starting, like anywhere else in the registry.
 
+### Graceful shutdown
+
+Without it, a restart cuts every request that is running at that moment. On SIGTERM or SIGINT the gateway instead:
+
+1. Starts draining at once: `GET /healthz` answers 503 `{ "status": "draining" }`, so a load balancer stops sending traffic here.
+2. Optionally keeps serving for `EGRESS_SHUTDOWN_DELAY_MS`, with `/healthz` already saying draining, so the load balancer has time to deregister the instance.
+3. Then refuses new proxied requests with 503 `shutting_down`, `connection: close` and the usual audit line (`caller` is `null`: the refusal comes before the token check).
+4. Waits for the requests still running, streams included, for up to `EGRESS_SHUTDOWN_GRACE_MS`. Requests still running after that are cut, and their audit lines say `"aborted": true`.
+5. Only then closes the upstream connections and circuit breakers, closes the HTTP server and exits.
+
+| Variable | Default | Allowed | Meaning |
+|---|---|---|---|
+| `EGRESS_SHUTDOWN_DELAY_MS` | `0` | whole number, 0 to 600000 | time requests are still served while `/healthz` says draining |
+| `EGRESS_SHUTDOWN_GRACE_MS` | `25000` | whole number, 0 to 600000 | how long to wait for running requests before cutting them |
+
+- Behind a load balancer, set `EGRESS_SHUTDOWN_DELAY_MS=5000`, or a little more than its health check interval times its unhealthy threshold. With the default of 0 there is no delay: the balancer may still send a request in the moment before it notices, and gets a clean 503 it can retry elsewhere.
+- The worst case is the delay plus the grace period. Keep it below the time your platform waits before it kills the process: Kubernetes `terminationGracePeriodSeconds` (30 s by default) or Docker's `stop_grace_period` (10 s by default; the compose file sets 30 s). With a 5 s delay, either set the grace period to 20000 or raise the platform's limit.
+- A value that is not a whole number in range stops the gateway at startup, naming the variable.
+- Nest ignores a second signal while it waits, so a second Ctrl-C does not hurry it up. SIGKILL does.
+- `/healthz` stays 200 until the signal. It is not rate limited and not audited.
+
 ## Audit log
 
 Every proxied request (everything except `GET /healthz`) writes one JSON line to stdout when its response finishes, or when the connection closes first:
@@ -197,6 +222,28 @@ The line never holds tokens, keys, header values, query strings or bodies.
 
 A caller may send `x-request-id`. If it is 1 to 128 characters of `A-Z a-z 0-9 . _ -`, the gateway keeps it; otherwise (or when it is missing) the gateway makes a new UUID. The id goes to the provider as `x-request-id`, replacing whatever the caller sent, comes back on the response (gateway errors included, and in place of any `x-request-id` the provider returns), and is the `requestId` in the audit line.
 
+## Rotating keys and tokens
+
+### Provider key, planned (the provider allows two active keys)
+
+1. Create the new key at the provider. The old one stays active.
+2. Put the new key in the secret the gateway reads (the env var named in the registry).
+3. Do a rolling restart of the gateway. Thanks to [graceful shutdown](#graceful-shutdown) it drops no requests: each old instance finishes what it is running, and instances on the old and the new key work side by side meanwhile.
+4. When every instance runs with the new key, revoke the old key at the provider.
+
+### Provider key, emergency (the old key is revoked at once)
+
+Requests get the provider's own 401 until the gateway has the new key: it is passed through unchanged, without `x-egress-error`. A 401 is a 4xx, which the [circuit breaker](#circuit-breaker) counts as a success, so the breaker does not open and nothing needs resetting afterwards. Put the new key in the secret and restart the gateway; keys are read at startup. Reloading keys without a restart is planned for v0.2.
+
+### Caller token
+
+1. `npm run token:new` makes a new token and its hash.
+2. Add the new hash next to the old one: `tokenSha256: ["<old hash>", "<new hash>"]`. Deploy the gateway; both tokens now work as the same caller.
+3. Move the calling service to the new token.
+4. When no instance of the service uses the old token, remove the old hash and deploy again. The old token now gets 401.
+
+If a token has leaked, skip the overlap: remove its hash and deploy. Until the gateway restarts, the old token still works, and a hash listed in the registry stays valid for as long as it is listed.
+
 ## Code layout
 
 One Nest module per responsibility, each with its own service under `src/`:
@@ -208,13 +255,16 @@ One Nest module per responsibility, each with its own service under `src/`:
 | `keys/` | `key.service.ts` | `getKey(provider)` through the `KeyProvider` seam (env today); checks all keys at startup |
 | `rate-limit/` | `rate-limit.service.ts` | Per-caller request budget (`rate-limiter-flexible`, in memory): ok, or how long to wait |
 | `policy/` | `access-policy.service.ts` | Caller and path allowlists: ok, `caller_not_allowed` or `path_not_allowed` |
-| `upstream/` | `upstream.service.ts` | Per-provider agent (SSRF guard), circuit breaker and reverse proxy; closes them on shutdown |
+| `upstream/` | `upstream.service.ts` | Per-provider agent (SSRF guard), circuit breaker and reverse proxy; closes them last on shutdown |
 | `audit/` | `audit.service.ts` | Request id and the one JSON audit line per request |
+| `shutdown/` | `shutdown.service.ts` | Draining on SIGTERM: counts running requests and waits for them before anything is torn down |
 | `proxy/` | `proxy.service.ts` | The pipeline, in order; `egress-proxy.middleware.ts` is a thin adapter to it |
 
-`AppModule.forRoot({ configPath, keyProvider?, auditLogger? })` only wires these together. `RegistryModule`, `KeysModule` and `AuditModule` are global because they carry those options.
+`AppModule.forRoot({ configPath, keyProvider?, auditLogger?, shutdown? })` only wires these together. `RegistryModule`, `KeysModule`, `AuditModule` and `ShutdownModule` are global because they carry those options.
 
 ## Development
+
+Contributors and coding agents: read [AGENTS.md](AGENTS.md) first (layout, security rules, conventions, roadmap).
 
 ```bash
 npm install
@@ -236,7 +286,7 @@ Traffic from the gateway to providers is TLS, using the OpenSSL bundled with Nod
 
 ## Not in v0.1
 
-Retries, a shared (multi-replica) rate limit store, request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
+Retries, hot reload of keys and the registry without a restart (planned for v0.2), a shared (multi-replica) rate limit store, request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
 
 ## License
 
