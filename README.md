@@ -25,6 +25,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 - Keys come from a `KeyProvider`. v0.1 reads environment variables; other stores can plug in behind the same interface.
 - The gateway refuses to start if the registry is invalid or a key is missing, and names only the env var, never its value.
 - Upstream addresses are checked when each connection is made, so neither the config nor DNS can point the gateway at internal services or cloud metadata ([upstream address guard](#upstream-address-guard-ssrf)).
+- Each caller has a request budget (600 per 60 seconds unless configured), so one noisy caller cannot use up a provider for the others ([rate limit](#rate-limit)).
 - A circuit breaker per provider stops sending calls to a provider that keeps failing ([circuit breaker](#circuit-breaker)). Nothing is ever retried.
 - Every proxied request writes one JSON line to stdout ([audit log](#audit-log)) and carries an `x-request-id`.
 - Responses from the provider pass through unchanged, including streams (SSE). Errors made by the gateway itself carry an `x-egress-error` header:
@@ -32,6 +33,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 | Status | `x-egress-error` | Meaning |
 |---|---|---|
 | 401 | `unauthenticated` | no gateway token, an unknown token, or two different tokens |
+| 429 | `rate_limited` | the caller used up its request budget; a `Retry-After` header says how many seconds to wait |
 | 400 | `invalid_path` | dot segments or encoded slashes in the path |
 | 404 | `unknown_provider` | no such provider in the registry |
 | 403 | `caller_not_allowed` | the caller is not in the provider's `allowedCallers` |
@@ -42,7 +44,7 @@ The echo shows the `x-api-key` header the gateway added, and that the caller's `
 | 504 | `upstream_timeout` | the provider went quiet longer than `timeoutMs` (idle timeout) |
 | 502 | `upstream_unreachable` | the provider could not be reached |
 
-Rows are in the order the checks run; the last four come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist. Every response, including these errors, carries an `x-request-id` header.
+Rows are in the order the checks run; the last four come from the call to the provider. The token is checked first, so a client without a valid token cannot find out which providers exist. The rate limit comes right after it, before any path or provider check, so a refused request never reaches a provider or its circuit breaker. Every response, including these errors, carries an `x-request-id` header.
 
 ## Why not X?
 
@@ -68,11 +70,15 @@ For an LLM gateway in front of this one, see [docs/examples/llm-gateway.md](docs
 ## Registry
 
 ```yaml
+defaults:                     # optional
+  rateLimit: { points: 300, durationSeconds: 60 }   # default for every caller; see Rate limit
+
 callers:
   notification-service:
     tokenSha256: "<64 lowercase hex chars>"
   assistant-service:
     tokenSha256: "<64 lowercase hex chars>"
+    rateLimit: { points: 60, durationSeconds: 60 }   # optional; overrides defaults.rateLimit
 
 providers:
   sms:
@@ -91,7 +97,7 @@ providers:
     allowedPaths: ["/**"]     # every path, written out on purpose
 ```
 
-The gateway refuses to start, listing every problem, if `callers` is missing or empty, a hash is not 64 lowercase hex chars, two callers share a hash, a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, or has a pattern outside the grammar below.
+The gateway refuses to start, listing every problem, if `callers` is missing or empty, a `rateLimit` is out of range or has an unknown key, a hash is not 64 lowercase hex chars, two callers share a hash, a provider has no `allowedCallers` or `allowedPaths`, names a caller that is not defined, or has a pattern outside the grammar below.
 
 ### Callers and tokens
 
@@ -121,6 +127,20 @@ Patterns are matched against the path after the provider name, without the query
 - Rejected: empty segments (`//` or a trailing `/`), `.` and `..` segments, `?`, `#`, `%`, `\`, `*` inside a segment, and `/` on its own (use `/**`).
 
 Paths are compared as received, still percent-encoded, so `/%6Dessages` does not match the literal `/messages`. Encoding can only turn an allow into a deny.
+
+### Rate limit
+
+Each caller has a fixed-window budget: at most `points` requests per `durationSeconds`. The limit is set in `callers.<name>.rateLimit`, else `defaults.rateLimit`, else the built-in default of 600 requests per 60 seconds. Both fields are required when a `rateLimit` is written, and each is checked like the rest of the registry (unknown keys stop the gateway from starting).
+
+| Field | Allowed |
+|---|---|
+| `points` | whole number, 1 to 1000000 |
+| `durationSeconds` | whole number, 1 to 86400 |
+
+- The check runs right after the token is accepted and before any path or provider check, keyed by the caller's name. A caller over its limit gets 429 `rate_limited` with a `Retry-After` header (whole seconds, at least 1); the provider and its circuit breaker never see the request, and the audit line records `egressError: "rate_limited"`.
+- Requests with a missing or wrong token are refused earlier and do not use anyone's budget. `GET /healthz` is not limited.
+- Every request that gets past authentication counts, including ones refused later for a bad path or an unknown provider, so a caller cannot probe without limit.
+- Limits are per gateway instance: the counters are in memory. With N replicas the effective limit for a caller is up to N times higher, and a restart resets the counters. A shared store (for example Redis, through the same library) is the way to get one global limit; it is not part of v0.1.
 
 ### Upstream address guard (SSRF)
 
@@ -186,6 +206,7 @@ One Nest module per responsibility, each with its own service under `src/`:
 | `registry/` | `registry.service.ts` | Loads and validates the YAML at startup; `findProvider(name)` and the callers |
 | `auth/` | `caller-auth.service.ts` | `authenticate(headers)` through the `CallerAuth` seam (static tokens today, JWT later) |
 | `keys/` | `key.service.ts` | `getKey(provider)` through the `KeyProvider` seam (env today); checks all keys at startup |
+| `rate-limit/` | `rate-limit.service.ts` | Per-caller request budget (`rate-limiter-flexible`, in memory): ok, or how long to wait |
 | `policy/` | `access-policy.service.ts` | Caller and path allowlists: ok, `caller_not_allowed` or `path_not_allowed` |
 | `upstream/` | `upstream.service.ts` | Per-provider agent (SSRF guard), circuit breaker and reverse proxy; closes them on shutdown |
 | `audit/` | `audit.service.ts` | Request id and the one JSON audit line per request |
@@ -207,9 +228,15 @@ npm run token:new   # new caller token and its hash
 
 See [SECURITY.md](SECURITY.md) for the threat model and how to report a vulnerability.
 
+### Transport security
+
+The gateway listens on plain HTTP. Caller tokens cross the network in cleartext unless TLS is terminated in front of it, so in production **you must put a TLS terminator in front of the gateway**: a load balancer, an ingress controller or a service mesh, ideally with mutual TLS so only your services can connect. Where the platform offers a choice of TLS policies, pick one that supports a hybrid post-quantum key exchange. Do not publish the gateway's port directly.
+
+Traffic from the gateway to providers is TLS, using the OpenSSL bundled with Node. Node 24 ships OpenSSL 3.5, which offers the hybrid `X25519MLKEM768` key exchange by default. On 2026-12-05 the maintainer checked that a request from Node 24.13.1 (OpenSSL 3.5.5) to Cloudflare negotiated `kex=X25519MLKEM768`. If a provider does not support it, TLS falls back to classical `X25519`, which leaves recorded traffic open to harvest-now-decrypt-later attacks. A per-provider option to require post-quantum TLS is planned for v0.2. Caller tokens are stored as SHA-256 hashes of 256 random bits, which keeps a comfortable margin against quantum search.
+
 ## Not in v0.1
 
-Retries, request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
+Retries, a shared (multi-replica) rate limit store, request signing (HMAC, OAuth refresh), secret-store adapters other than env, JWT caller auth (planned for v0.2 behind the same `CallerAuth` interface), a dashboard, forward-proxy/MITM mode.
 
 ## License
 

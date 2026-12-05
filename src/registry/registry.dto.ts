@@ -16,6 +16,7 @@ import {
   Matches,
   Max,
   Min,
+  ValidateIf,
   ValidateNested,
   registerDecorator,
   type ValidationOptions,
@@ -202,12 +203,43 @@ export class ProviderConfigDto {
   circuitBreaker?: CircuitBreakerDto;
 }
 
+/** A fixed window: at most `points` requests per `durationSeconds`, per gateway instance. */
+export class RateLimitDto {
+  @IsInt()
+  @Min(1)
+  @Max(1_000_000)
+  points!: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(86_400)
+  durationSeconds!: number;
+}
+
+/** Applies to every caller that does not set its own. */
+export class DefaultsDto {
+  // ValidateIf, not IsOptional: IsOptional would let `rateLimit: null` through.
+  @ValidateIf((_, value) => value !== undefined)
+  @IsDefined()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => RateLimitDto)
+  rateLimit?: RateLimitDto;
+}
+
 export class CallerConfigDto {
   @IsString()
   @Matches(TOKEN_SHA256_PATTERN, {
     message: 'must be the SHA-256 of the token as 64 lowercase hex chars',
   })
   tokenSha256!: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsDefined()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => RateLimitDto)
+  rateLimit?: RateLimitDto;
 }
 
 /**
@@ -216,6 +248,13 @@ export class CallerConfigDto {
  * validated as a CallerConfigDto or ProviderConfigDto by the loader.
  */
 export class RegistryFileDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsDefined()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => DefaultsDto)
+  defaults?: DefaultsDto;
+
   @IsObject()
   @IsNotEmptyObject({}, { message: 'at least one caller is required' })
   callers!: Record<string, unknown>;

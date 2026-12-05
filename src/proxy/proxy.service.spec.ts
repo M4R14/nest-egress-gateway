@@ -4,6 +4,7 @@ import type { AuditRecord, AuditService } from '../audit/audit.service';
 import type { CallerAuthService } from '../auth/caller-auth.service';
 import type { KeyService } from '../keys/key.service';
 import type { AccessDecision } from '../policy/access-policy.service';
+import type { RateLimitDecision, RateLimitService } from '../rate-limit/rate-limit.service';
 import { DEFAULT_CIRCUIT_BREAKER, type ProviderConfig } from '../registry/provider-config';
 import type { RegistryService } from '../registry/registry.service';
 import type { ForwardResult, UpstreamService } from '../upstream/upstream.service';
@@ -31,6 +32,7 @@ function setup(
   overrides: {
     caller?: { name: string } | undefined;
     provider?: ProviderConfig | undefined;
+    limit?: RateLimitDecision;
     decision?: AccessDecision;
     key?: () => Promise<string>;
     forward?: ForwardResult;
@@ -55,6 +57,12 @@ function setup(
     authenticate: jest.fn(() => {
       calls.push('auth');
       return has('caller') ? overrides.caller : { name: 'billing' };
+    }),
+  };
+  const rateLimit = {
+    consume: jest.fn(() => {
+      calls.push('rateLimit');
+      return Promise.resolve<RateLimitDecision>(overrides.limit ?? { ok: true });
     }),
   };
   const registry = {
@@ -85,6 +93,7 @@ function setup(
   const service = new ProxyService(
     audit as unknown as AuditService,
     auth as unknown as CallerAuthService,
+    rateLimit as unknown as RateLimitService,
     registry as unknown as RegistryService,
     policy,
     keys as unknown as KeyService,
@@ -106,7 +115,13 @@ function setup(
     const req = { url, originalUrl: url, headers: {}, method: 'GET' } as unknown as ProxyRequest;
     return { req, done: service.handle(req, res) };
   };
-  return { run, calls, sent, record, mocks: { audit, auth, registry, policy, keys, upstream } };
+  return {
+    run,
+    calls,
+    sent,
+    record,
+    mocks: { audit, auth, rateLimit, registry, policy, keys, upstream },
+  };
 }
 
 describe('ProxyService pipeline', () => {
@@ -120,7 +135,15 @@ describe('ProxyService pipeline', () => {
     const { req, done } = t.run();
     await done;
 
-    expect(t.calls).toEqual(['audit.start', 'auth', 'registry', 'policy', 'key', 'forward']);
+    expect(t.calls).toEqual([
+      'audit.start',
+      'auth',
+      'rateLimit',
+      'registry',
+      'policy',
+      'key',
+      'forward',
+    ]);
     expect(t.sent).toHaveLength(0);
     expect(t.record).toMatchObject({ caller: 'billing', provider: 'sms', egressError: null });
     expect(t.mocks.registry.findProvider).toHaveBeenCalledWith('sms');
@@ -151,11 +174,37 @@ describe('ProxyService pipeline', () => {
     expect(t.record).toMatchObject({ caller: null, egressError: 'unauthenticated' });
   });
 
+  it('answers 429 with retry-after after authentication and before any path check', async () => {
+    const t = setup({ limit: { ok: false, retryAfterSeconds: 7 } });
+    await t.run('/sms/../admin').done;
+
+    expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit']);
+    expect(t.mocks.rateLimit.consume).toHaveBeenCalledWith({ name: 'billing' });
+    expect(t.sent[0].status).toBe(429);
+    expect(t.sent[0].headers).toMatchObject({
+      'retry-after': '7',
+      'x-egress-error': 'rate_limited',
+    });
+    expect(t.sent[0].body.error.code).toBe('rate_limited');
+    expect(t.record).toMatchObject({
+      caller: 'billing',
+      provider: null,
+      egressError: 'rate_limited',
+    });
+  });
+
+  it('does not spend the rate limit on an unauthenticated request', async () => {
+    const t = setup({ caller: undefined });
+    await t.run().done;
+
+    expect(t.mocks.rateLimit.consume).not.toHaveBeenCalled();
+  });
+
   it('answers 400 for a dot segment before any provider lookup', async () => {
     const t = setup();
     await t.run('/sms/../admin').done;
 
-    expect(t.calls).toEqual(['audit.start', 'auth']);
+    expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit']);
     expect(t.sent[0].status).toBe(400);
     expect(t.sent[0].body.error.code).toBe('invalid_path');
     expect(t.record.caller).toBe('billing');
@@ -165,7 +214,7 @@ describe('ProxyService pipeline', () => {
     const t = setup();
     await t.run('/').done;
 
-    expect(t.calls).toEqual(['audit.start', 'auth']);
+    expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit']);
     expect(t.sent[0].status).toBe(404);
     expect(t.sent[0].body.error).toEqual({
       code: 'unknown_provider',
@@ -177,7 +226,7 @@ describe('ProxyService pipeline', () => {
     const t = setup({ provider: undefined });
     await t.run('/nope/x').done;
 
-    expect(t.calls).toEqual(['audit.start', 'auth', 'registry']);
+    expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit', 'registry']);
     expect(t.sent[0].status).toBe(404);
     expect(t.sent[0].body.error.message).toBe('unknown provider "nope"');
     expect(t.record.provider).toBeNull();
@@ -190,7 +239,7 @@ describe('ProxyService pipeline', () => {
     const t = setup({ decision: { ok: false, code, message } });
     await t.run().done;
 
-    expect(t.calls).toEqual(['audit.start', 'auth', 'registry', 'policy']);
+    expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit', 'registry', 'policy']);
     expect(t.sent[0].status).toBe(403);
     expect(t.sent[0].body.error).toEqual({ code, message });
     expect(t.record).toMatchObject({ provider: 'sms', egressError: code });
@@ -201,7 +250,7 @@ describe('ProxyService pipeline', () => {
     const t = setup({ key: () => Promise.reject(new Error('env SMS_KEY is not set')) });
     await t.run().done;
 
-    expect(t.calls).toEqual(['audit.start', 'auth', 'registry', 'policy', 'key']);
+    expect(t.calls).toEqual(['audit.start', 'auth', 'rateLimit', 'registry', 'policy', 'key']);
     expect(t.sent[0].status).toBe(503);
     expect(t.sent[0].body.error).toEqual({
       code: 'key_unavailable',

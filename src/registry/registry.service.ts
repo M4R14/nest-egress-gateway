@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { loadRegistry } from './load-registry';
-import type { CallerConfig, ProviderConfig, Registry } from './provider-config';
+import type { CallerConfig, ProviderConfig, RateLimitSettings, Registry } from './provider-config';
 import { REGISTRY_OPTIONS, type RegistryOptions } from './registry.options';
 
 /**
@@ -26,6 +26,11 @@ export class RegistryService {
 
   get providers(): readonly ProviderConfig[] {
     return [...this.registry.providers.values()];
+  }
+
+  /** The limit for callers that do not set their own. */
+  get defaultRateLimit(): RateLimitSettings {
+    return this.registry.defaults.rateLimit;
   }
 
   get callers(): ReadonlyMap<string, CallerConfig> {

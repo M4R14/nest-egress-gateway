@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadRegistry, parseRegistry, RegistryError } from './load-registry';
+import { DEFAULT_RATE_LIMIT } from './provider-config';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const BILLING_HASH = sha256('egt_billing');
@@ -66,6 +67,86 @@ describe('parseRegistry', () => {
     expect(providers.get('sms')!.allowedPaths).toEqual(['/messages', '/status/*']);
     expect([...providers.get('llm')!.allowedCallers]).toEqual(['billing', 'reports']);
     expect(providers.get('llm')!.allowedPaths).toEqual(['/**']);
+  });
+
+  describe('rateLimit', () => {
+    const withDefaults = (block: string) => `defaults:\n  rateLimit: ${block}\n${valid}`;
+    const withCallerLimit = (block: string) =>
+      valid.replace(
+        `tokenSha256: "${REPORTS_HASH}"`,
+        `tokenSha256: "${REPORTS_HASH}"\n    rateLimit: ${block}`,
+      );
+
+    it('uses 600 per 60 seconds when nothing is set, and leaves callers without an override', () => {
+      const registry = parseRegistry(valid);
+      expect(registry.defaults.rateLimit).toEqual({ points: 600, durationSeconds: 60 });
+      expect(registry.defaults.rateLimit).toEqual(DEFAULT_RATE_LIMIT);
+      expect(registry.callers.get('billing')).not.toHaveProperty('rateLimit');
+    });
+
+    it('reads defaults and a per-caller override', () => {
+      const yaml = withDefaults('{ points: 100, durationSeconds: 10 }').replace(
+        `tokenSha256: "${REPORTS_HASH}"`,
+        `tokenSha256: "${REPORTS_HASH}"\n    rateLimit: { points: 5, durationSeconds: 1 }`,
+      );
+      const registry = parseRegistry(yaml);
+      expect(registry.defaults.rateLimit).toEqual({ points: 100, durationSeconds: 10 });
+      expect(registry.callers.get('reports')!.rateLimit).toEqual({ points: 5, durationSeconds: 1 });
+      expect(registry.callers.get('billing')!.rateLimit).toBeUndefined();
+    });
+
+    it('accepts the largest allowed values', () => {
+      const limit = parseRegistry(withDefaults('{ points: 1000000, durationSeconds: 86400 }'))
+        .defaults.rateLimit;
+      expect(limit).toEqual({ points: 1_000_000, durationSeconds: 86_400 });
+    });
+
+    it.each([
+      [
+        'an unknown key',
+        '{ points: 1, durationSeconds: 1, burst: 2 }',
+        /\.burst: .*should not exist/,
+      ],
+      ['a misspelt key', '{ points: 1, duration: 1 }', /\.duration: .*should not exist/],
+      ['a missing durationSeconds', '{ points: 1 }', /durationSeconds: .*integer/],
+      ['a missing points', '{ durationSeconds: 1 }', /points: .*integer/],
+      ['zero points', '{ points: 0, durationSeconds: 1 }', /points: .*not be less than 1/],
+      ['negative points', '{ points: -5, durationSeconds: 1 }', /points: .*not be less than 1/],
+      ['fractional points', '{ points: 1.5, durationSeconds: 1 }', /points: .*integer/],
+      ['string points', '{ points: "10", durationSeconds: 1 }', /points: .*integer/],
+      [
+        'huge points',
+        '{ points: 1000001, durationSeconds: 1 }',
+        /points: .*not be greater than 1000000/,
+      ],
+      [
+        'zero duration',
+        '{ points: 1, durationSeconds: 0 }',
+        /durationSeconds: .*not be less than 1/,
+      ],
+      [
+        'huge duration',
+        '{ points: 1, durationSeconds: 86401 }',
+        /durationSeconds: .*not be greater than 86400/,
+      ],
+      ['a list', '[1]', /: .*object/],
+      ['a string', 'fast', /: .*object/],
+      ['null', 'null', /: .*object/],
+    ])('rejects %s in defaults and in a caller', (_label, block, message) => {
+      rejects(withDefaults(block), new RegExp(`defaults\\.rateLimit.*${message.source}`));
+      rejects(
+        withCallerLimit(block),
+        new RegExp(`callers\\.reports\\.rateLimit.*${message.source}`),
+      );
+    });
+
+    it('rejects an unknown key under defaults', () => {
+      rejects(`defaults: { quota: 1 }\n${valid}`, /defaults\.quota: .*should not exist/);
+    });
+
+    it('rejects defaults that is not an object', () => {
+      rejects(`defaults: 5\n${valid}`, /defaults: .*object/);
+    });
   });
 
   it.each([

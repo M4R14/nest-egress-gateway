@@ -18,3 +18,7 @@ First release (v0.1) is not out yet.
 - Request ids: `x-request-id` is kept or generated, forwarded to the provider and returned to the caller.
 - Dockerfile, docker compose demo with a mock provider, SECURITY.md with the threat model, and an example for use behind an LLM gateway.
 - GitHub Actions CI: lint, unit tests, e2e tests, build and a Docker build.
+- Rate limit per caller (`rate-limiter-flexible`, in memory): `defaults.rateLimit` and per-caller `rateLimit` in the registry, with a built-in default of 600 requests per 60 seconds. Checked right after authentication; over the limit gets 429 `rate_limited` with `Retry-After`. Per gateway instance, so with several replicas the effective limit is higher.
+- CI hardening: every GitHub Action pinned to a commit SHA, Dependabot for npm and GitHub Actions, a CodeQL workflow (skipped while the repository is private), and `persist-credentials: false` on checkout.
+- Property-based tests (`fast-check`) for the path splitter and the allowedPaths matcher.
+- Docs: transport security (TLS must be terminated in front of the gateway) and post-quantum notes in README and SECURITY.md.

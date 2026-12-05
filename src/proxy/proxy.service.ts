@@ -4,6 +4,7 @@ import { type AuditRecord, AuditService } from '../audit/audit.service';
 import { CallerAuthService } from '../auth/caller-auth.service';
 import { KeyService } from '../keys/key.service';
 import { AccessPolicyService } from '../policy/access-policy.service';
+import { RateLimitService } from '../rate-limit/rate-limit.service';
 import { RegistryService } from '../registry/registry.service';
 import { UpstreamService } from '../upstream/upstream.service';
 import { type EgressErrorCode, sendEgressError } from './egress-error';
@@ -16,7 +17,7 @@ export type ProxyRequest = IncomingMessage & { originalUrl?: string };
  * provider's key. This service only orchestrates; each step lives in its
  * own service.
  *
- * Checks run in this order: caller token (401), path shape (400/404),
+ * Checks run in this order: caller token (401), rate limit (429), path shape (400/404),
  * provider exists (404), caller allowed (403), path allowed (403), key (503),
  * circuit breaker (503), then the call itself: blocked address (502),
  * timeout (504), unreachable (502).
@@ -28,6 +29,7 @@ export class ProxyService {
   constructor(
     private readonly audit: AuditService,
     private readonly auth: CallerAuthService,
+    private readonly rateLimit: RateLimitService,
     private readonly registry: RegistryService,
     private readonly policy: AccessPolicyService,
     private readonly keys: KeyService,
@@ -55,7 +57,17 @@ export class ProxyService {
     }
     record.caller = caller.name;
 
-    // 3. Path shape.
+    // 3. Rate limit, before anything that could reach a provider or its
+    // breaker. It runs after authentication because the limit is per caller.
+    const limit = await this.rateLimit.consume(caller);
+    if (!limit.ok) {
+      fail(429, 'rate_limited', `rate limit exceeded; retry in ${limit.retryAfterSeconds}s`, {
+        'retry-after': String(limit.retryAfterSeconds),
+      });
+      return;
+    }
+
+    // 4. Path shape.
     const split = splitPath(req.originalUrl ?? req.url ?? '/');
     if (!split.ok) {
       if (split.reason === 'dot_segment') {
@@ -66,7 +78,7 @@ export class ProxyService {
       return;
     }
 
-    // 4. Provider lookup.
+    // 5. Provider lookup.
     const provider = this.registry.findProvider(split.provider);
     if (!provider) {
       fail(404, 'unknown_provider', `unknown provider "${split.provider}"`);
@@ -74,14 +86,14 @@ export class ProxyService {
     }
     record.provider = provider.name;
 
-    // 5. Allowlists: caller, then path.
+    // 6. Allowlists: caller, then path.
     const decision = this.policy.check(caller, provider, split.path);
     if (!decision.ok) {
       fail(403, decision.code, decision.message);
       return;
     }
 
-    // 6. The provider key.
+    // 7. The provider key.
     let key: string;
     try {
       key = await this.keys.getKey(provider);
@@ -93,7 +105,7 @@ export class ProxyService {
       return;
     }
 
-    // 7. Forward through the breaker; the audit line is written when the
+    // 8. Forward through the breaker; the audit line is written when the
     // response ends (see AuditService.start).
     req.url = split.rest;
     const result = await this.upstream.forward(req, res, {

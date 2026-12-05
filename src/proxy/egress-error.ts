@@ -7,6 +7,7 @@ import type { ServerResponse } from 'node:http';
  */
 export type EgressErrorCode =
   | 'unauthenticated'
+  | 'rate_limited'
   | 'caller_not_allowed'
   | 'path_not_allowed'
   | 'unknown_provider'

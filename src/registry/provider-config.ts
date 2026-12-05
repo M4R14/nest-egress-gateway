@@ -29,6 +29,18 @@ export const DEFAULT_CIRCUIT_BREAKER: Readonly<CircuitBreakerSettings> = {
   resetTimeoutMs: 30_000,
 };
 
+/** How many requests a caller may make in a fixed window. */
+export interface RateLimitSettings {
+  points: number;
+  durationSeconds: number;
+}
+
+/** Used when neither the caller nor `defaults` sets a limit. */
+export const DEFAULT_RATE_LIMIT: Readonly<RateLimitSettings> = {
+  points: 600,
+  durationSeconds: 60,
+};
+
 export interface ProviderConfig {
   name: string;
   upstream: URL;
@@ -53,9 +65,13 @@ export interface CallerConfig {
   name: string;
   /** SHA-256 of the token, 64 lowercase hex chars. */
   tokenSha256: string;
+  /** Set only when the caller overrides `defaults.rateLimit`. */
+  rateLimit?: RateLimitSettings;
 }
 
 export interface Registry {
+  /** Always filled in: the file's `defaults`, or the built-in values. */
+  defaults: { rateLimit: RateLimitSettings };
   callers: ReadonlyMap<string, CallerConfig>;
   providers: ReadonlyMap<string, ProviderConfig>;
 }

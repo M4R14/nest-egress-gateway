@@ -5,12 +5,19 @@ import { validateSync, type ValidatorOptions } from 'class-validator';
 import { load } from 'js-yaml';
 import { blockedAddressReason } from '../upstream/ip-policy';
 import { pathPatternProblem } from './path-pattern';
-import type { CallerConfig, ProviderConfig, Registry } from './provider-config';
+import {
+  type CallerConfig,
+  DEFAULT_RATE_LIMIT,
+  type ProviderConfig,
+  type RateLimitSettings,
+  type Registry,
+} from './provider-config';
 import {
   CallerConfigDto,
   CircuitBreakerDto,
   PROVIDER_NAME_PATTERN,
   ProviderConfigDto,
+  type RateLimitDto,
   RESERVED_PROVIDER_NAMES,
   RegistryFileDto,
 } from './registry.dto';
@@ -59,6 +66,10 @@ function validateEntry<T extends object>(
   return errors.length === 0 ? dto : undefined;
 }
 
+function toRateLimit(dto: RateLimitDto): RateLimitSettings {
+  return { points: dto.points, durationSeconds: dto.durationSeconds };
+}
+
 function parseCallers(raw: Record<string, unknown>, problems: string[]): Map<string, CallerConfig> {
   const callers = new Map<string, CallerConfig>();
   const nameByHash = new Map<string, string>();
@@ -73,7 +84,11 @@ function parseCallers(raw: Record<string, unknown>, problems: string[]): Map<str
       continue;
     }
     nameByHash.set(dto.tokenSha256, name);
-    callers.set(name, { name, tokenSha256: dto.tokenSha256 });
+    callers.set(name, {
+      name,
+      tokenSha256: dto.tokenSha256,
+      ...(dto.rateLimit && { rateLimit: toRateLimit(dto.rateLimit) }),
+    });
   }
   return callers;
 }
@@ -171,13 +186,18 @@ export function parseRegistry(yamlText: string, source = 'registry'): Registry {
   }
 
   const problems: string[] = [];
-  let registry: Registry = { callers: new Map(), providers: new Map() };
+  let registry: Registry = {
+    defaults: { rateLimit: { ...DEFAULT_RATE_LIMIT } },
+    callers: new Map(),
+    providers: new Map(),
+  };
+  let fileDto: RegistryFileDto | undefined;
 
   if (!isPlainObject(raw)) {
     problems.push('(root): must be an object');
   } else {
-    const file = plainToInstance(RegistryFileDto, raw);
-    problems.push(...flattenValidationErrors(validateSync(file, VALIDATOR_OPTIONS)));
+    fileDto = plainToInstance(RegistryFileDto, raw);
+    problems.push(...flattenValidationErrors(validateSync(fileDto, VALIDATOR_OPTIONS)));
   }
 
   if (problems.length === 0) {
@@ -186,7 +206,9 @@ export function parseRegistry(yamlText: string, source = 'registry'): Registry {
     // References are checked against every name written under callers, even
     // invalid ones, so one bad caller entry does not cascade into more errors.
     const callerNames = new Set(Object.keys(file.callers));
+    const defaultLimit = fileDto?.defaults?.rateLimit;
     registry = {
+      defaults: { rateLimit: defaultLimit ? toRateLimit(defaultLimit) : { ...DEFAULT_RATE_LIMIT } },
       callers: parseCallers(file.callers, problems),
       providers: parseProviders(file.providers, callerNames, problems),
     };

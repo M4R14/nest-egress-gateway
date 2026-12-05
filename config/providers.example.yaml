@@ -4,10 +4,16 @@
 # Calling services. Each one sends its token as "Authorization: Bearer <token>"
 # or "x-egress-token: <token>"; only the SHA-256 of the token is stored here.
 # Make a new token with: npm run token:new
+#
+# Optional request budget per caller; the built-in default is 600 per 60 seconds.
+# defaults:
+#   rateLimit: { points: 600, durationSeconds: 60 }
+
 callers:
   # Demo only: the token is "egt_demo_not_secret". Never use it outside the local demo.
   demo-service:
     tokenSha256: "79b85937906a6a4a968d9a984d42720bba24bee79d56b748942043fa5c618e3e"
+    # rateLimit: { points: 60, durationSeconds: 60 }   # overrides defaults.rateLimit for this caller
 
 providers:
   mock:
